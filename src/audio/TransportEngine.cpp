@@ -20,7 +20,6 @@ void TransportEngine::setLoopRegion(double startBeat, double lengthBeats, bool e
 }
 
 void TransportEngine::play() noexcept {
-    lastPlayStartSample_.store(playheadSample_.load(std::memory_order_acquire), std::memory_order_release);
     playing_.store(true, std::memory_order_release);
 }
 
@@ -31,6 +30,8 @@ void TransportEngine::pause() noexcept {
 
 void TransportEngine::stopAndReturnToLastStart() noexcept {
     playing_.store(false, std::memory_order_release);
+    recording_.store(false, std::memory_order_release);
+    countInSamplesRemaining_.store(0, std::memory_order_release);
     playheadSample_.store(lastPlayStartSample_.load(std::memory_order_acquire), std::memory_order_release);
     allNotesOffEpoch_.fetch_add(1, std::memory_order_release);
     seekEpoch_.fetch_add(1, std::memory_order_release);
@@ -39,7 +40,11 @@ void TransportEngine::stopAndReturnToLastStart() noexcept {
 void TransportEngine::handleSpaceKeyPress(int64_t nowMs, int64_t doublePressThresholdMs) noexcept {
     const int64_t prevMs = lastSpacePressMs_.exchange(nowMs, std::memory_order_acq_rel);
     if (prevMs >= 0 && (nowMs - prevMs) <= doublePressThresholdMs) {
-        stopAndReturnToLastStart();
+        // Double-press Space: jump back to the last placed playhead position and play from there
+        playheadSample_.store(lastPlayStartSample_.load(std::memory_order_acquire), std::memory_order_release);
+        allNotesOffEpoch_.fetch_add(1, std::memory_order_release);
+        seekEpoch_.fetch_add(1, std::memory_order_release);
+        playing_.store(true, std::memory_order_release);
         // Reset so a 3rd press doesn't re-trigger double-press immediately
         lastSpacePressMs_.store(-10000, std::memory_order_relaxed);
         return;
@@ -55,11 +60,10 @@ void TransportEngine::handleSpaceKeyPress(int64_t nowMs, int64_t doublePressThre
 void TransportEngine::setPlayheadSample(int64_t sample) noexcept {
     const int64_t clamped = std::max<int64_t>(0, sample);
     playheadSample_.store(clamped, std::memory_order_release);
+    lastPlayStartSample_.store(clamped, std::memory_order_release);
     seekEpoch_.fetch_add(1, std::memory_order_release);
     if (isPlaying()) {
         allNotesOffEpoch_.fetch_add(1, std::memory_order_release);
-    } else {
-        lastPlayStartSample_.store(clamped, std::memory_order_release);
     }
 }
 

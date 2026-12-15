@@ -37,6 +37,7 @@ struct SamplerVoiceParams {
     int rootKeyMidi = 60;
     int transposeSemitones = 0;
     float detuneCents = 0.0f;
+    bool fixedPitch = false; // If true (e.g. Slice mode), MIDI note selects slice without repitching
 
     bool monoLegato = false;
     float glideMs = 0.0f;
@@ -159,6 +160,7 @@ private:
         int startBound = 0;
         int endBound = 0;
         bool reverse = false;
+        bool fixedPitch = false;
         SamplerVoiceParams::PlaybackMode mode = SamplerVoiceParams::PlaybackMode::Classic;
         SamplerVoiceParams::LoopMode loopMode = SamplerVoiceParams::LoopMode::Off;
         int loopXfade = 0;

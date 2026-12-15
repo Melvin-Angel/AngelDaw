@@ -537,10 +537,71 @@ const std::vector<SynthPreset>& getAngelSynthPresets() {
         };
 
         std::vector<SynthPreset> out;
-        out.reserve(std::size(specs));
+        out.reserve(std::size(specs) + 6);
         for (const auto& s : specs) {
             out.push_back(buildPreset(s));
         }
+
+        auto addModernPreset = [&](const PresetSpec& spec,
+                                   float lfoSync, float lfo2Sync,
+                                   float envToWarp, float filterDriveDb) {
+            auto p = buildPreset(spec);
+            p.params["lfo_sync"] = lfoSync;
+            p.params["lfo2_sync"] = lfo2Sync;
+            p.params["env_to_warp"] = envToWarp;
+            p.params["filter_drive"] = filterDriveDb;
+            out.push_back(std::move(p));
+        };
+
+        // Vital / Serum-inspired high-movement & timbre-morphing showcase presets
+        addModernPreset(
+            { "Serum Wobble Arp", SynthGenre::Trap, SynthCategory::Leads,
+              "Tempo-synced Saw-Down filter pump with LFO2 Hard Sync warp sweep & drive",
+              WT::AnalogSaw, WT::PulseSquare, 0.35f, 0, 8.0f, 4, 26.0f, 75.0f, 3, 28.0f, 220.0f, 0.0f, 20.0f, 35.0f, 2, 10.0f, 4, 900.0f, 0.52f, 55.0f, 70.0f,
+              0.002f, 0.45f, 0.85f, 0.22f, 0.002f, 0.28f, 0.35f, 0.20f, 4.0f, 72.0f, 1, 2, 24.0f, 26.0f, 18.0f, 55.0f, false, 0.0f,
+              3, 55.0f, 100.0f, 0, 48.0f, -20.0f, WT::SuperSaw, 12, 0.0f, 32.0f, 20.0f, 0.0f, WT::PureSine, -12, 0.0f, 35.0f, 0.0f, false, 2.0f, 68.0f, 5, 0, 22.0f, 0.0f },
+            1.0f, 1.0f, 42.0f, 9.5f);
+
+        addModernPreset(
+            { "Vital Wavefold Lead", SynthGenre::Trap, SynthCategory::Leads,
+              "Aggressive Env->Wavefold + Cross-FM metallic bite with LFO2 Resonance motion",
+              WT::WarmTriangle, WT::MetallicFM, 0.42f, 7, 0.0f, 3, 18.0f, 65.0f, 4, 48.0f, 180.0f, 2.0f, 18.0f, 20.0f, 2, 8.0f, 4, 1800.0f, 0.44f, 68.0f, 80.0f,
+              0.003f, 0.35f, 0.82f, 0.24f, 0.003f, 0.24f, 0.30f, 0.20f, 3.2f, 45.0f, 6, 0, 18.0f, 30.0f, 22.0f, 64.0f, true, 55.0f,
+              2, 62.0f, 100.0f, 1, 65.0f, 0.0f, WT::PulseSquare, -12, 0.0f, 38.0f, 0.0f, 0.0f, WT::PureSine, 0, 0.0f, 0.0f, 0.0f, false, 1.5f, 52.0f, 7, 1, 35.0f, 0.0f },
+            0.0f, 1.0f, 78.0f, 12.0f);
+
+        addModernPreset(
+            { "Cyber Comb Pluck", SynthGenre::Afrobeats, SynthCategory::Plucks,
+              "Resonant Comb+ sci-fi pluck with Ring Mod, fast pitch snap & LFO Warp shimmer",
+              WT::ElectricTine, WT::MetallicFM, 0.50f, 12, 0.0f, 2, 14.0f, 58.0f, 5, 36.0f, 95.0f, 7.0f, 14.0f, 12.0f, 3, 18.0f, 6, 2600.0f, 0.68f, 52.0f, 90.0f,
+              0.001f, 0.28f, 0.0f, 0.24f, 0.001f, 0.18f, 0.0f, 0.18f, 6.0f, 58.0f, 5, 1, 20.0f, 36.0f, 28.0f, 32.0f, false, 0.0f,
+              4, 48.0f, 100.0f, 2, 58.0f, 0.0f, WT::WoodyMarimba, 0, 0.0f, 46.0f, 0.0f, 42.0f, WT::PureSine, 12, 0.0f, 28.0f, 0.0f, true, 2.0f, 45.0f, 3, 0, 18.0f, 0.0f },
+            1.0f, 0.0f, 65.0f, 6.0f);
+
+        addModernPreset(
+            { "Neuro Morph Pad", SynthGenre::RnB, SynthCategory::Pads,
+              "Evolving dual-LFO Asym Bend & Filter morphing pad with phaser & wide space",
+              WT::SuperSaw, WT::LushString, 0.45f, 0, 10.0f, 5, 34.0f, 92.0f, 2, 18.0f, 900.0f, 0.0f, 20.0f, 18.0f, 1, 24.0f, 4, 1400.0f, 0.42f, 38.0f, 60.0f,
+              0.42f, 1.40f, 0.86f, 1.35f, 0.55f, 1.20f, 0.50f, 1.15f, 0.35f, 65.0f, 5, 0, 52.0f, 34.0f, 62.0f, 40.0f, false, 0.0f,
+              4, 52.0f, 95.0f, 0, 62.0f, -35.0f, WT::HollowFlute, 12, 6.0f, 44.0f, 35.0f, 0.0f, WT::LushString, -12, -5.0f, 38.0f, 0.0f, false, 0.22f, 62.0f, 1, 1, 58.0f, 0.0f },
+            0.0f, 0.0f, 35.0f, 5.0f);
+
+        addModernPreset(
+            { "Acid Sync Screamer", SynthGenre::Trap, SynthCategory::Leads,
+              "Monophonic Hard-Sync screaming lead with heavy Filter Drive & resonant squelch",
+              WT::AnalogSaw, WT::AnalogSaw, 0.20f, 12, 0.0f, 2, 12.0f, 40.0f, 1, 20.0f, 140.0f, 0.0f, 15.0f, 28.0f, 2, 6.0f, 4, 850.0f, 0.78f, 88.0f, 85.0f,
+              0.002f, 0.30f, 0.78f, 0.16f, 0.002f, 0.20f, 0.25f, 0.16f, 4.0f, 55.0f, 5, 2, 10.0f, 22.0f, 14.0f, 75.0f, true, 75.0f,
+              3, 68.0f, 100.0f, 0, 35.0f, 0.0f, WT::WarmSub, -12, 0.0f, 52.0f, 0.0f, 0.0f, WT::PureSine, 0, 0.0f, 0.0f, 0.0f, false, 2.0f, 40.0f, 7, 0, 28.0f, 0.0f },
+            1.0f, 1.0f, 82.0f, 15.0f);
+
+        addModernPreset(
+            { "Hyper PWM Brass", SynthGenre::Afrobeats, SynthCategory::Strings,
+              "Massive 5-voice Unison PWM synth brass with Env->Warp punch & bright Ladder",
+              WT::PulseSquare, WT::SuperSaw, 0.38f, 0, 7.0f, 5, 28.0f, 84.0f, 1, 10.0f, 320.0f, 1.0f, 22.0f, 24.0f, 0, 8.0f, 4, 2100.0f, 0.28f, 62.0f, 70.0f,
+              0.025f, 0.55f, 0.86f, 0.38f, 0.032f, 0.42f, 0.48f, 0.32f, 2.0f, 42.0f, 5, 0, 48.0f, 18.0f, 32.0f, 48.0f, false, 0.0f,
+              1, 58.0f, 100.0f, 0, 56.0f, -28.0f, WT::AnalogSaw, -12, 0.0f, 48.0f, 28.0f, 0.0f, WT::SuperSaw, 12, 4.0f, 32.0f, 0.0f, false, 0.65f, 24.0f, 1, 0, 14.0f, 0.0f },
+            0.0f, 0.0f, 55.0f, 7.5f);
+
         return out;
     }();
     return presets;

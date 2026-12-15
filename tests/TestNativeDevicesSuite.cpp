@@ -3,6 +3,7 @@
 #include "../src/audio/TransportEngine.h"
 #include "../src/audio/native/NativeDeviceBase.h"
 #include "../src/audio/native/NativeDeviceRegistry.h"
+#include "../src/audio/native/devices/NoiseGateDevice.h"
 #include "../src/audio/native/devices/TruePeakLimiterDevice.h"
 #include "../src/model/DeviceModel.h"
 #include "../src/model/ProjectModel.h"
@@ -1087,6 +1088,244 @@ void testMultiCompRCompRVoxUpgrade() {
     }
 }
 
+void testMonitoringSummingAndNoiseGate() {
+    std::cout << "[8/8] Testing Live Monitoring/Summing Hygiene & Native NoiseGate (angeldaw.noise_gate)...\n";
+    const double sr = 48000.0;
+    const int bs = 256;
+    juce::MidiBuffer midi;
+    MusicalContext ctx{sr, 120.0, 0.0, true, 4, 4, 0, 0};
+
+    // 1. Live Monitoring & Summing Regression Test
+    {
+        ProjectModel proj = ProjectModel::createBlankProject();
+        proj.tracks.clear();
+        TrackModel vox;
+        vox.id = "trk_vox";
+        vox.name = "Lead Vocal";
+        vox.type = TrackType::Audio;
+        vox.monitorMode = MonitorMode::In;
+        vox.audioInputChannel = "Mono In 1 (Mic)";
+        vox.volumeDb = 0.0f;
+        vox.pan = 0.0f;
+        proj.tracks.push_back(vox);
+
+        auto snap = AudioGraphBuilder::buildSnapshot(proj, sr, 512);
+        REQUIRE(snap != nullptr);
+        TransportEngine transport;
+        transport.setSampleRate(sr);
+
+        // 1a. Silent Ch 0 + loud noise on unused Ch 1 -> Mono In 1 must output pure silence (zero bleed)
+        juce::AudioBuffer<float> liveIn(2, 512);
+        liveIn.clear();
+        for (int i = 0; i < 512; ++i) {
+            liveIn.setSample(1, i, 0.9f); // Unused Ch 1 open preamp noise
+        }
+        juce::AudioBuffer<float> out(2, 512);
+        out.clear();
+        AudioGraphBuilder::renderTransportBlock(*snap, transport, out, 512, nullptr, &liveIn);
+        assertFiniteAndBounded(out, 1.0f);
+        REQUIRE(computePeak(out) < 1e-6f);
+
+        // 1b. Mono Ch 0 tone (0.25f) + NaN on sample 10 -> no double summing (~0.25f L/R) & NaN sanitized
+        for (int i = 0; i < 512; ++i) {
+            liveIn.setSample(0, i, (i == 10) ? std::numeric_limits<float>::quiet_NaN() : 0.25f);
+        }
+        AudioGraphBuilder::renderTransportBlock(*snap, transport, out, 512, nullptr, &liveIn);
+        assertFiniteAndBounded(out, 1.0f);
+        REQUIRE(std::abs(out.getSample(0, 100) - 0.25f) < 0.02f);
+        REQUIRE(std::abs(out.getSample(1, 100) - 0.25f) < 0.02f);
+
+        // 1c. Stopped monitoring with numSamples > snapshot.maxBlockSize (3072 > 2048) -> zero stale tail
+        juce::AudioBuffer<float> bigIn(2, 3072);
+        bigIn.clear();
+        juce::AudioBuffer<float> bigOut(2, 3072);
+        for (int ch = 0; ch < 2; ++ch) {
+            for (int i = 0; i < 3072; ++i) bigOut.setSample(ch, i, 0.77f); // Pre-dirty buffer
+        }
+        AudioGraphBuilder::renderTransportBlock(*snap, transport, bigOut, 3072, nullptr, &bigIn);
+        assertFiniteAndBounded(bigOut, 1.0f);
+        REQUIRE(computePeak(bigOut) < 1e-6f);
+    }
+
+    // 2. NoiseGateDevice: Zero-Latency Tracking vs 4.0 ms Lookahead PDC
+    {
+        auto dev = NativeDeviceRegistry::createDevice("angeldaw.noise_gate");
+        auto* gate = dynamic_cast<NoiseGateDevice*>(dev.get());
+        REQUIRE(gate != nullptr);
+        gate->prepareToPlay(sr, bs);
+
+        setParamActual(*gate, "lookahead_ms", 0.0f);
+        juce::AudioBuffer<float> buf(2, bs);
+        buf.clear();
+        gate->setMusicalContext(ctx);
+        gate->processBlock(buf, midi);
+        REQUIRE(gate->getLatencySamples() == 0);
+
+        setParamActual(*gate, "lookahead_ms", 4.0f);
+        gate->setMusicalContext(ctx);
+        gate->processBlock(buf, midi);
+        REQUIRE(std::abs(gate->getLatencySamples() - 192) <= 1);
+    }
+
+    // 3. NoiseGateDevice: Hysteresis (no chatter between threshold-2 dB and threshold-3 dB with return=6 dB)
+    {
+        auto dev = NativeDeviceRegistry::createDevice("angeldaw.noise_gate");
+        auto* gate = dynamic_cast<NoiseGateDevice*>(dev.get());
+        REQUIRE(gate != nullptr);
+        gate->prepareToPlay(sr, bs);
+        setParamActual(*gate, "threshold", -30.0f);
+        setParamActual(*gate, "return_db", 6.0f); // Close at -36 dB
+        setParamActual(*gate, "floor_db", -96.0f);
+        setParamActual(*gate, "attack_ms", 0.5f);
+        setParamActual(*gate, "hold_ms", 10.0f);
+        setParamActual(*gate, "release_ms", 50.0f);
+        setParamActual(*gate, "sc_hpf_hz", 20.0f);
+        setParamActual(*gate, "sc_lpf_hz", 20000.0f);
+
+        juce::AudioBuffer<float> buf(2, bs);
+        double ph = 0.0;
+        // Open gate with -10 dBFS signal
+        const float openAmp = std::pow(10.0f, -10.0f / 20.0f);
+        for (int b = 0; b < 10; ++b) {
+            fillSine(buf, 1000.0, sr, openAmp, ph);
+            gate->setMusicalContext(ctx);
+            gate->processBlock(buf, midi);
+        }
+        REQUIRE(gate->isGateOpen());
+
+        // Oscillate between -32 dBFS and -33 dBFS (below threshold -30 dB, above close -36 dB)
+        const float ampA = std::pow(10.0f, -32.0f / 20.0f);
+        const float ampB = std::pow(10.0f, -33.0f / 20.0f);
+        for (int b = 0; b < 20; ++b) {
+            fillSine(buf, 1000.0, sr, (b % 2 == 0) ? ampA : ampB, ph);
+            gate->setMusicalContext(ctx);
+            gate->processBlock(buf, midi);
+            REQUIRE(gate->isGateOpen());
+        }
+    }
+
+    // 4. NoiseGateDevice: Floor (-96 dB hard mute vs -12 dB gentle floor)
+    {
+        auto dev = NativeDeviceRegistry::createDevice("angeldaw.noise_gate");
+        REQUIRE(dev != nullptr);
+        dev->prepareToPlay(sr, bs);
+        setParamActual(*dev, "threshold", -20.0f);
+        setParamActual(*dev, "return_db", 2.0f);
+        setParamActual(*dev, "hold_ms", 0.0f);
+        setParamActual(*dev, "release_ms", 15.0f);
+        setParamActual(*dev, "sc_hpf_hz", 20.0f);
+        setParamActual(*dev, "sc_lpf_hz", 20000.0f);
+
+        const float quietAmp = std::pow(10.0f, -50.0f / 20.0f);
+        juce::AudioBuffer<float> buf(2, bs);
+        double ph = 0.0;
+
+        // Hard mute (-96 dB)
+        setParamActual(*dev, "floor_db", -96.0f);
+        float inRms = 0.0f, outRms = 0.0f;
+        for (int b = 0; b < 40; ++b) {
+            fillSine(buf, 1000.0, sr, quietAmp, ph);
+            if (b == 39) inRms = computeRms(buf);
+            dev->setMusicalContext(ctx);
+            dev->processBlock(buf, midi);
+            if (b == 39) outRms = computeRms(buf);
+        }
+        const float hardAttenDb = 20.0f * std::log10(std::max(inRms, 1e-9f) / std::max(outRms, 1e-9f));
+        REQUIRE(hardAttenDb > 70.0f);
+
+        // Gentle floor (-12 dB)
+        setParamActual(*dev, "floor_db", -12.0f);
+        for (int b = 0; b < 40; ++b) {
+            fillSine(buf, 1000.0, sr, quietAmp, ph);
+            if (b == 39) inRms = computeRms(buf);
+            dev->setMusicalContext(ctx);
+            dev->processBlock(buf, midi);
+            if (b == 39) outRms = computeRms(buf);
+        }
+        const float floorAttenDb = 20.0f * std::log10(std::max(inRms, 1e-9f) / std::max(outRms, 1e-9f));
+        REQUIRE(std::abs(floorAttenDb - 12.0f) < 1.5f);
+    }
+
+    // 5. NoiseGateDevice: Sidechain HPF Hum Rejection (50 Hz rejected, 1 kHz opens)
+    {
+        auto dev = NativeDeviceRegistry::createDevice("angeldaw.noise_gate");
+        REQUIRE(dev != nullptr);
+        dev->prepareToPlay(sr, bs);
+        setParamActual(*dev, "threshold", -30.0f);
+        setParamActual(*dev, "return_db", 4.0f);
+        setParamActual(*dev, "floor_db", -96.0f);
+        setParamActual(*dev, "attack_ms", 1.0f);
+        setParamActual(*dev, "hold_ms", 0.0f);
+        setParamActual(*dev, "release_ms", 20.0f);
+        setParamActual(*dev, "sc_hpf_hz", 150.0f);
+        setParamActual(*dev, "sc_lpf_hz", 20000.0f);
+
+        const float amp20 = std::pow(10.0f, -20.0f / 20.0f);
+        juce::AudioBuffer<float> buf(2, bs);
+        double ph = 0.0;
+        float inRms = 0.0f, outRms = 0.0f;
+        for (int b = 0; b < 30; ++b) {
+            fillSine(buf, 50.0, sr, amp20, ph);
+            if (b == 29) inRms = computeRms(buf);
+            dev->setMusicalContext(ctx);
+            dev->processBlock(buf, midi);
+            if (b == 29) outRms = computeRms(buf);
+        }
+        const float humAttenDb = 20.0f * std::log10(std::max(inRms, 1e-9f) / std::max(outRms, 1e-9f));
+        REQUIRE(humAttenDb >= 20.0f);
+
+        for (int b = 0; b < 20; ++b) {
+            fillSine(buf, 1000.0, sr, amp20, ph);
+            if (b == 19) inRms = computeRms(buf);
+            dev->setMusicalContext(ctx);
+            dev->processBlock(buf, midi);
+            if (b == 19) outRms = computeRms(buf);
+        }
+        const float voxDiffDb = std::abs(20.0f * std::log10(std::max(outRms, 1e-9f) / std::max(inRms, 1e-9f)));
+        REQUIRE(voxDiffDb < 1.0f);
+    }
+
+    // 6. NoiseGateDevice: Flip Mode & All 6 Factory Presets
+    {
+        auto dev = NativeDeviceRegistry::createDevice("angeldaw.noise_gate");
+        REQUIRE(dev != nullptr);
+        dev->prepareToPlay(sr, bs);
+        const auto presets = dev->getFactoryPresets();
+        REQUIRE(presets.size() == 6);
+
+        juce::AudioBuffer<float> buf(2, bs);
+        double ph = 0.0;
+        for (int p = 0; p < 6; ++p) {
+            REQUIRE(dev->loadPreset(p));
+            for (int b = 0; b < 8; ++b) {
+                fillSine(buf, 440.0, sr, 0.5f, ph);
+                dev->setMusicalContext(ctx);
+                dev->processBlock(buf, midi);
+                assertFiniteAndBounded(buf, 4.0f);
+            }
+        }
+
+        // Flip ON: loud signal above threshold gets attenuated
+        dev->reset();
+        setParamActual(*dev, "threshold", -30.0f);
+        setParamActual(*dev, "floor_db", -48.0f);
+        setParamActual(*dev, "flip", 1.0f);
+        setParamActual(*dev, "attack_ms", 1.0f);
+        setParamActual(*dev, "release_ms", 15.0f);
+        float inRms = 0.0f, outRms = 0.0f;
+        for (int b = 0; b < 30; ++b) {
+            fillSine(buf, 1000.0, sr, 0.5f, ph);
+            if (b == 29) inRms = computeRms(buf);
+            dev->setMusicalContext(ctx);
+            dev->processBlock(buf, midi);
+            assertFiniteAndBounded(buf, 4.0f);
+            if (b == 29) outRms = computeRms(buf);
+        }
+        const float flipAttenDb = 20.0f * std::log10(std::max(inRms, 1e-9f) / std::max(outRms, 1e-9f));
+        REQUIRE(flipAttenDb > 20.0f);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1098,6 +1337,7 @@ int main() {
     testMixMasteringPrecisionFixes();
     testCreativeModulationPolish();
     testMultiCompRCompRVoxUpgrade();
+    testMonitoringSummingAndNoiseGate();
     std::cout << "ALL TestNativeDevicesSuite CHECKS PASSED!\n";
     return 0;
 }

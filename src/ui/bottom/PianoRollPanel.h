@@ -48,6 +48,7 @@ public:
     ~PianoRollPanel() override;
 
     void setTargetClip(const std::string& clipId);
+    void setSelectedTrack(const std::string& trackId);
     void setScaleViewMode(PianoScaleViewMode mode);
     PianoScaleViewMode getScaleViewMode() const noexcept { return scaleMode_; }
     void setTool(PianoRollTool tool);
@@ -128,6 +129,7 @@ private:
     AudioEngine* audioEngine_ = nullptr;
     const AngelDawCommandManager* commandManager_ = nullptr;
     std::string clipId_;
+    std::string selectedTrackId_;
     PianoScaleViewMode scaleMode_ = PianoScaleViewMode::HighlightScale;
     EditScope editScope_ = EditScope::InstanceOnly;
 

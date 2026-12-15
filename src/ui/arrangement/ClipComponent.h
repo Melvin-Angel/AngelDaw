@@ -53,6 +53,9 @@ public:
 
     std::function<void(const std::string& clipId, const std::string& trackId, bool shiftHeld, bool ctrlHeld)> onSelectClip;
     std::function<void(int parentX, bool altDown)> onBodyClickedForPlayhead;
+    std::function<void(int parentX)> onBodyShiftDragStart;
+    std::function<void(int parentX)> onBodyShiftDragUpdate;
+    std::function<void()> onBodyShiftDragEnd;
     std::function<void(const std::string& clipId, const std::string& trackId, bool isMidi)> onDoubleClickClip;
     std::function<void(const std::string& clipId, double deltaBeats, int parentY, bool commit)> onMoveClip;
     std::function<void(const std::string& clipId, double deltaBeats, bool stretchMode, bool commit)> onResizeOrStretchClip;
@@ -75,7 +78,7 @@ public:
 private:
     static constexpr int kTitleBarHeight = 16;
 
-    enum class DragAction { None, Move, ResizeRight, TrimLeft, SlipContent, FadeInHandle, FadeOutHandle };
+    enum class DragAction { None, Move, ResizeRight, TrimLeft, SlipContent, FadeInHandle, FadeOutHandle, TimeSelect };
 
     std::string clipId_;
     std::string trackId_;

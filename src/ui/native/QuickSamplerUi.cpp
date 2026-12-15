@@ -157,7 +157,7 @@ QuickSamplerPopOutView::QuickSamplerPopOutView(std::shared_ptr<QuickSamplerDevic
       slicePadStrip_(*device_),
       gainKnob_(device_->getApvts(), "gain", "Gain", Palette::accentAmber),
       panKnob_(device_->getApvts(), "pan", "Pan", Palette::accentAmber),
-      rootKeyKnob_(device_->getApvts(), "root_key", "Root", Palette::accentAmber),
+      rootKeyKnob_(device_->getApvts(), "root_key", "Sample Key", Palette::accentAmber),
       transposeKnob_(device_->getApvts(), "transpose", "Transp", Palette::accentAmber),
       detuneKnob_(device_->getApvts(), "detune", "Detune", Palette::accentAmber),
       glideKnob_(device_->getApvts(), "glide", "Glide", Palette::accentAmber),
@@ -457,8 +457,10 @@ void QuickSamplerPopOutView::updateWaveformFromDevice() {
 
     if (asset && asset->isValid()) {
         const double dur = static_cast<double>(asset->getNumSamples()) / std::max(1.0, asset->sampleRate);
+        const int rootMidi = static_cast<int>(std::lround(
+            device_->getApvts().getRawParameterValue("root_key")->load()));
         sampleInfoLabel_.setText(
-            juce::String(asset->displayName) + "  |  Root: " + midiNoteName(asset->rootKeyMidi)
+            juce::String(asset->displayName) + "  |  Sample Key: " + midiNoteName(rootMidi)
                 + "  |  " + juce::String(dur, 2) + " s",
             juce::dontSendNotification);
     } else {

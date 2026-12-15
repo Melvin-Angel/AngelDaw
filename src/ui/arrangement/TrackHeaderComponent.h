@@ -35,10 +35,11 @@ public:
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
 
-    // DragAndDropTarget for moving/copying FX plugin cards or FX racks onto this track
+    // DragAndDropTarget for moving/copying FX plugin cards, FX racks, or reordering tracks
     bool isInterestedInDragSource(const SourceDetails& dragSourceDetails) override;
-    void itemDragEnter(const SourceDetails&) override { dragHover_ = true; repaint(); }
-    void itemDragExit(const SourceDetails&) override { dragHover_ = false; repaint(); }
+    void itemDragEnter(const SourceDetails& dragSourceDetails) override;
+    void itemDragMove(const SourceDetails& dragSourceDetails) override;
+    void itemDragExit(const SourceDetails& dragSourceDetails) override;
     void itemDropped(const SourceDetails& dragSourceDetails) override;
 
     std::function<void(const std::string& trackId, bool shiftHeld, bool ctrlHeld)> onSelectTrack;
@@ -55,6 +56,7 @@ public:
     std::function<void(const std::string& trackId, MonitorMode mode)> onMonitorModeChanged;
     std::function<void(const std::string& trackId, int newHeightPx, bool allTracks, bool commit)> onTrackHeightChanged;
     std::function<void(const std::string& trackId)> onRequestFreezeAndFlatten;
+    std::function<void(const std::string& trackId)> onRequestBounceToNewTrack;
     std::function<void(const std::string& trackId)> onRequestCleanTrackAudio;
     std::function<void(const std::string& trackId, bool scaleAware)> onScaleAwarenessToggled;
     std::function<void(const std::string& trackId)> onRequestGroupSelected;
@@ -71,6 +73,9 @@ public:
     std::function<void(const std::string& slotId, const std::string& targetTrackId, bool copy)> onPluginSlotDropped;
     std::function<void(const std::string& rackName, const std::string& targetTrackId)> onFxRackDropped;
     std::function<void(const std::string& pluginId, const std::string& targetTrackId)> onBrowserPluginDropped;
+    std::function<void(const std::string& draggedTrackId, const std::string& targetTrackId, bool dropIntoGroup, bool insertAfter)> onTrackDragHover;
+    std::function<void()> onTrackDragExit;
+    std::function<void(const std::string& draggedTrackId, const std::string& targetTrackId, bool dropIntoGroup, bool insertAfter)> onTrackDropped;
 
 private:
     TrackModel track_;
@@ -79,6 +84,8 @@ private:
     bool isSelected_ = false;
     bool dragHover_ = false;
     bool resizingHeight_ = false;
+    bool draggingReorder_ = false;
+    juce::Point<int> dragStartLocalPos_;
     int resizeStartScreenY_ = 0;
     int resizeStartHeight_ = 76;
 

@@ -118,6 +118,7 @@ private:
     SynthZdfFilter xoverLpL_;
     SynthZdfFilter xoverLpR_;
     SynthLfo reeseLfo_;
+    SynthLfo modLfo_;
     SynthZdfFilter reeseNotchL_;
     SynthZdfFilter reeseNotchR_;
 

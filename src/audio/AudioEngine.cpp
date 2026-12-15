@@ -261,12 +261,24 @@ bool AudioEngine::checkPluginLatencyOrBypassChanged() const noexcept {
     return false;
 }
 
-void AudioEngine::drainRecordedMidi(juce::MidiBuffer& outBuffer) {
+void AudioEngine::drainRecordedMidi(juce::MidiBuffer& outRawBuffer, juce::MidiBuffer* outPadBuffer) {
     const juce::SpinLock::ScopedTryLockType lock(midiLock_);
-    if (lock.isLocked() && !overdubMidi_.isEmpty()) {
-        outBuffer.addEvents(overdubMidi_, 0, -1, 0);
-        overdubMidi_.clear();
+    if (lock.isLocked()) {
+        if (!overdubMidi_.isEmpty()) {
+            outRawBuffer.addEvents(overdubMidi_, 0, -1, 0);
+            overdubMidi_.clear();
+        }
+        if (outPadBuffer && !overdubPadMidi_.isEmpty()) {
+            outPadBuffer->addEvents(overdubPadMidi_, 0, -1, 0);
+            overdubPadMidi_.clear();
+        }
     }
+}
+
+void AudioEngine::clearRecordedMidi() {
+    const juce::SpinLock::ScopedLockType lock(midiLock_);
+    overdubMidi_.clear();
+    overdubPadMidi_.clear();
 }
 
 void AudioEngine::triggerPreviewNote(int midiPitch, float velocity) {
@@ -286,8 +298,10 @@ void AudioEngine::triggerPadNotes(const std::string& trackId, const int* notes,
     for (int i = 0; i < std::min(noteCount, 8); ++i) {
         const auto msg = juce::MidiMessage::noteOn(1, std::clamp(notes[i], 0, 127), safeVelocity);
         incomingPadMidi_.addEvent(msg, 0);
-        if (recorder_.isMidiOverdubEnabled() && transport_.isRecording())
-            overdubMidi_.addEvent(msg, 0);
+        if (transport_.isRecording() && !transport_.isCountingIn() &&
+            transport_.isWithinPunchWindow(transport_.getPlayheadBeats())) {
+            overdubPadMidi_.addEvent(msg, 0);
+        }
     }
 }
 
@@ -299,8 +313,10 @@ void AudioEngine::releasePadNotes(const std::string& trackId, const int* notes, 
     for (int i = 0; i < std::min(noteCount, 8); ++i) {
         const auto msg = juce::MidiMessage::noteOff(1, std::clamp(notes[i], 0, 127));
         incomingPadMidi_.addEvent(msg, 0);
-        if (recorder_.isMidiOverdubEnabled() && transport_.isRecording())
-            overdubMidi_.addEvent(msg, 0);
+        if (transport_.isRecording() && !transport_.isCountingIn() &&
+            transport_.isWithinPunchWindow(transport_.getPlayheadBeats())) {
+            overdubPadMidi_.addEvent(msg, 0);
+        }
     }
 }
 
@@ -308,7 +324,8 @@ void AudioEngine::injectLiveMidiMessage(const juce::MidiMessage& message) {
     const juce::SpinLock::ScopedLockType lock(midiLock_);
     incomingMidi_.addEvent(message, 0);
     incomingQwertyMidi_.addEvent(message, 0);
-    if (recorder_.isMidiOverdubEnabled() && transport_.isRecording()) {
+    if (transport_.isRecording() && !transport_.isCountingIn() &&
+        transport_.isWithinPunchWindow(transport_.getPlayheadBeats())) {
         overdubMidi_.addEvent(message, 0);
     }
 }
@@ -874,7 +891,8 @@ bool AudioEngine::exportMidiFile(const ProjectModel& project, const std::filesys
 }
 
 bool AudioEngine::freezeTrackToWav(const ProjectModel& project, const std::string& trackId,
-                                   const std::filesystem::path& outWavPath, double lengthBeats) {
+                                   const std::filesystem::path& outWavPath, double lengthBeats,
+                                   double startBeat) {
     ProjectModel soloProject;
     soloProject.projectName = project.projectName;
     soloProject.bpm = project.bpm;
@@ -884,24 +902,60 @@ bool AudioEngine::freezeTrackToWav(const ProjectModel& project, const std::strin
     soloProject.tracks = project.tracks;
     soloProject.returns = project.returns;
     soloProject.master = project.master;
+
+    auto isDescendantOf = [&](const std::string& candidateId, const std::string& ancestorId) -> bool {
+        std::string cur = candidateId;
+        int guard = 0;
+        while (!cur.empty() && guard++ < 16) {
+            const auto* tr = soloProject.findTrackById(cur);
+            if (!tr) break;
+            if (tr->parentGroupId == ancestorId) return true;
+            cur = tr->parentGroupId;
+        }
+        return false;
+    };
+
     bool found = false;
+    bool isGroup = false;
     std::string parentId;
+    for (const auto& t : soloProject.tracks) {
+        if (t.id == trackId) {
+            found = true;
+            isGroup = (t.type == TrackType::Group);
+            parentId = t.parentGroupId;
+            break;
+        }
+    }
+    if (!found) return false;
+
     for (auto& t : soloProject.tracks) {
         if (t.id == trackId) {
             t.solo = true;
             t.mute = false;
-            parentId = t.parentGroupId;
-            found = true;
+        } else if (isGroup && isDescendantOf(t.id, trackId)) {
+            // Solo all descendants of the bounced group (muted children stay muted)
+            t.solo = !t.mute;
         } else {
             t.solo = false;
         }
     }
-    if (!found) return false;
     while (!parentId.empty()) {
         auto* parent = soloProject.findTrackById(parentId);
         if (!parent) break;
         parent->mute = false;
         parentId = parent->parentGroupId;
+    }
+
+    if (startBeat > 1e-6) {
+        ExportOptions opts;
+        opts.format = ExportOptions::Format::WAV;
+        opts.scope = ExportOptions::Scope::MasterMix;
+        opts.sampleRate = getSampleRate();
+        opts.bitDepth = 24;
+        opts.startBeat = startBeat;
+        opts.lengthBeats = std::max(0.25, lengthBeats);
+        opts.tailMode = ExportTailMode::None;
+        return exportAudio(soloProject, outWavPath, opts);
     }
     return exportToWav(soloProject, outWavPath, lengthBeats);
 }
@@ -1027,7 +1081,7 @@ void AudioEngine::handleIncomingMidiMessage(juce::MidiInput* source, const juce:
                 incomingDeviceMidi_[static_cast<size_t>(slotIdx)].buffer.addEvent(message, 0);
             }
         }
-        if (recorder_.isMidiOverdubEnabled() && transport_.isRecording() &&
+        if (transport_.isRecording() && !transport_.isCountingIn() &&
             transport_.isWithinPunchWindow(transport_.getPlayheadBeats())) {
             overdubMidi_.addEvent(message, 0);
         }
@@ -1157,12 +1211,17 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
         const int copyInCh = std::min(scratchInBuffer_.getNumChannels(), numInputChannels);
         for (int ch = 0; ch < copyInCh; ++ch) {
             if (inputChannelData[ch]) {
-                scratchInBuffer_.copyFrom(ch, 0, inputChannelData[ch], numSamples);
+                const float* src = inputChannelData[ch];
+                float* dst = scratchInBuffer_.getWritePointer(ch);
+                for (int i = 0; i < numSamples; ++i) {
+                    const float s = src[i];
+                    dst[i] = std::isfinite(s) ? s : 0.0f;
+                }
             }
         }
         // Mirror single-channel mono USB/interface mic to Ch 2 so Stereo In 1/2 stays centered
         if (numInputChannels == 1 && inputChannelData[0] && scratchInBuffer_.getNumChannels() >= 2) {
-            scratchInBuffer_.copyFrom(1, 0, inputChannelData[0], numSamples);
+            scratchInBuffer_.copyFrom(1, 0, scratchInBuffer_, 0, 0, numSamples);
         }
         float peak0 = scratchInBuffer_.getMagnitude(0, 0, numSamples);
         float peak1 = scratchInBuffer_.getNumChannels() > 1 ? scratchInBuffer_.getMagnitude(1, 0, numSamples) : peak0;
@@ -1338,6 +1397,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext(
             loopbackSamplesElapsed_.store(elapsed, std::memory_order_relaxed);
             if (elapsed > static_cast<int64_t>(currentSampleRate_ * 1.5)) {
                 loopbackState_.store(static_cast<int>(LoopbackState::TimedOut), std::memory_order_release);
+            }
+        }
+    }
+
+    // Clamp final hardware DAC output strictly to [-1.0f, +1.0f] (after Master metering and never on offline 32-bit float export)
+    for (int ch = 0; ch < numOutputChannels; ++ch) {
+        if (float* dst = outputChannelData[ch]) {
+            for (int i = 0; i < numSamples; ++i) {
+                const float s = dst[i];
+                dst[i] = std::isfinite(s) ? std::clamp(s, -1.0f, 1.0f) : 0.0f;
             }
         }
     }

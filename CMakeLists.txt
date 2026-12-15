@@ -53,9 +53,12 @@ set(ANGELDAW_CORE_SOURCES
     src/audio/native/devices/DrumBussDevice.cpp
     src/audio/native/devices/HalfTimeDevice.cpp
     src/audio/native/devices/DownsamplerDevice.cpp
+    src/audio/native/devices/FormantMorphDevice.cpp
+    src/audio/native/devices/PhaseDisperserDevice.cpp
     src/audio/native/devices/TremoloAutoPanDevice.cpp
     src/audio/native/devices/ModulationSuiteDevice.cpp
     src/audio/native/devices/MultiCompDevice.cpp
+    src/audio/native/devices/NoiseGateDevice.cpp
     src/audio/native/devices/OttMultibandDevice.cpp
     src/audio/native/devices/TruePeakLimiterDevice.cpp
     src/audio/native/devices/DynamicEqDevice.cpp
@@ -181,6 +184,7 @@ target_sources(AngelDaw PRIVATE
     src/ui/native/TremoloAutoPanUi.cpp
     src/ui/native/ModulationSuiteUi.cpp
     src/ui/native/MultiCompUi.cpp
+    src/ui/native/NoiseGateUi.cpp
     src/ui/native/OttMultibandUi.cpp
     src/ui/native/TruePeakLimiterUi.cpp
     src/ui/native/DynamicEqUi.cpp

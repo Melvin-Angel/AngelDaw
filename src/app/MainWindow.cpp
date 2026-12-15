@@ -291,6 +291,7 @@ MainWorkspaceComponent::MainWorkspaceComponent()
     arrangementView_.onTrackSelectionChanged = [this](const std::string& tid) {
         bottomDock_.getFxChain().setSelectedTrack(tid);
         bottomDock_.getMixer().setSelectedTrack(tid);
+        bottomDock_.getPianoRoll().setSelectedTrack(tid);
         const auto* t = project_.findTrackById(tid);
         if (t) {
             if (t->drumRack.enabled) {
@@ -497,6 +498,77 @@ MainWorkspaceComponent::MainWorkspaceComponent()
         syncAllViews();
     };
 
+    arrangementView_.onBounceTrackOrGroupToAudio = [this](const std::string& tid, double startBeat, double lengthBeats) {
+        const auto* srcTrk = project_.findTrackById(tid);
+        if (!srcTrk || (srcTrk->type != TrackType::Audio && srcTrk->type != TrackType::Midi && srcTrk->type != TrackType::Group)) return;
+        const double safeStart = std::max(0.0, startBeat);
+        const double safeLen = std::max(0.25, lengthBeats);
+
+        const auto folder = currentProjectFolder_.empty()
+            ? juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("AngelDaw").getChildFile("Bounced")
+            : juce::File(currentProjectFolder_.string()).getChildFile("samples");
+        folder.createDirectory();
+        const auto safeName = juce::String(srcTrk->name).retainCharacters("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
+        const auto wavFile = folder.getChildFile("bounce_" + (safeName.isEmpty() ? juce::String("track") : safeName)
+                                                 + "_" + juce::String(juce::Time::currentTimeMillis()) + ".wav");
+        if (!audioEngine_.freezeTrackToWav(project_, tid, wavFile.getFullPathName().toStdString(), safeLen, safeStart)) {
+            return;
+        }
+
+        const auto before = ProjectStateSnapshot::capture(project_);
+        const std::string srcName = srcTrk->name;
+        const std::string srcColor = srcTrk->colorHex;
+        const std::string srcParent = srcTrk->parentGroupId;
+        const bool isGroup = (srcTrk->type == TrackType::Group);
+
+        TrackModel bouncedTrack;
+        bouncedTrack.id = ProjectModel::generateId("trk");
+        bouncedTrack.name = srcName + " [Bounce]";
+        bouncedTrack.type = TrackType::Audio;
+        bouncedTrack.colorHex = srcColor;
+        bouncedTrack.parentGroupId = srcParent;
+
+        AudioClip ac;
+        ac.id = ProjectModel::generateId("aclip");
+        ac.sourceId = "src_" + ac.id;
+        ac.name = srcName + " [Bounce]";
+        ac.relativeFilePath = currentProjectFolder_.empty()
+            ? wavFile.getFullPathName().toStdString()
+            : ProjectSerializer::toPortableRelativePath(currentProjectFolder_, wavFile.getFullPathName().toStdString());
+        ac.startBeat = safeStart;
+        ac.lengthBeats = safeLen;
+        ac.sourceBpm = project_.bpm;
+        ac.detectedBpm = project_.bpm;
+        ac.warped = true;
+        ac.looped = false;
+        ac.scaleAdherenceEnabled = false;
+        ac.colorHex = srcColor;
+        bouncedTrack.audioClips.push_back(std::move(ac));
+
+        auto isDescendantOf = [&](const std::string& candidateId, const std::string& ancestorId) -> bool {
+            std::string cur = candidateId;
+            int guard = 0;
+            while (!cur.empty() && guard++ < 16) {
+                const auto* tr = project_.findTrackById(cur);
+                if (!tr) break;
+                if (tr->parentGroupId == ancestorId) return true;
+                cur = tr->parentGroupId;
+            }
+            return false;
+        };
+
+        // Insert right after source track (or after the last descendant if bouncing a Group)
+        size_t insertIdx = project_.tracks.size();
+        for (size_t i = 0; i < project_.tracks.size(); ++i) {
+            if (project_.tracks[i].id == tid || (isGroup && isDescendantOf(project_.tracks[i].id, tid))) {
+                insertIdx = i + 1;
+            }
+        }
+        project_.tracks.insert(project_.tracks.begin() + static_cast<std::ptrdiff_t>(insertIdx), std::move(bouncedTrack));
+        pushUndoCheckpoint("Bounce to New Audio Track", before);
+        syncAllViews();
+    };
+
     arrangementView_.onCleanAudioClip = [this](const std::string&) {
         openAudioCleanupWindow(CleanupScope::SelectedClips, arrangementView_.getSelectedTrackId());
     };
@@ -507,6 +579,7 @@ MainWorkspaceComponent::MainWorkspaceComponent()
     bottomDock_.getMixer().onTrackSelected = [this](const std::string& tid) {
         arrangementView_.selectTrackExternal(tid);
         bottomDock_.getFxChain().setSelectedTrack(tid);
+        bottomDock_.getPianoRoll().setSelectedTrack(tid);
         const auto* t = project_.findTrackById(tid);
         if (t) {
             if (t->drumRack.enabled) {
@@ -640,6 +713,7 @@ MainWorkspaceComponent::MainWorkspaceComponent()
 
     bottomDock_.getPianoRoll().onSwitchToClipRequested = [this](const std::string& cid, const std::string& tid) {
         bottomDock_.getPianoRoll().setTargetClip(cid);
+        bottomDock_.getPianoRoll().setSelectedTrack(tid);
         bottomDock_.getFxChain().setSelectedTrack(tid);
     };
 
@@ -740,6 +814,7 @@ MainWorkspaceComponent::MainWorkspaceComponent()
     for (const auto& t : project_.tracks) {
         if (t.name == "MIDI Keys" && !t.midiClips.empty()) {
             bottomDock_.getFxChain().setSelectedTrack(t.id);
+            bottomDock_.getPianoRoll().setSelectedTrack(t.id);
             bottomDock_.getPianoRoll().setTargetClip(t.midiClips.front().id);
             break;
         }
@@ -967,39 +1042,161 @@ void MainWorkspaceComponent::timerCallback() {
         }
     }
 
-    // Drain MIDI overdub notes into armed MIDI track's active clip
-    if (audioEngine_.getRecorder().isMidiOverdubEnabled()) {
-        juce::MidiBuffer incoming;
-        audioEngine_.drainRecordedMidi(incoming);
-        if (!incoming.isEmpty()) {
+    // Drain recorded MIDI (hardware controller, QWERTY, and Pad Chords) into armed MIDI tracks
+    {
+        juce::MidiBuffer incomingRaw;
+        juce::MidiBuffer incomingPad;
+        audioEngine_.drainRecordedMidi(incomingRaw, &incomingPad);
+        if (!incomingRaw.isEmpty() || !incomingPad.isEmpty()) {
             const double beat = audioEngine_.getTransport().getPlayheadBeats();
+            const double sr = std::max(8000.0, audioEngine_.getSampleRate());
+            const double bpm = std::max(20.0, project_.bpm);
+            const double beatsPerSample = bpm / (60.0 * sr);
+            const bool overdub = audioEngine_.getRecorder().isMidiOverdubEnabled();
+            bool anyTrackUpdated = false;
+
             for (auto& t : project_.tracks) {
-                if (t.type != TrackType::Midi || !t.recordArm) continue;
+                if (t.type != TrackType::Midi || !t.recordArm || t.midiInputDevice == "None") continue;
                 if (midiRecordTrackId_ != t.id) {
                     midiRecordProcessor_.reset();
                     midiRecordTrackId_ = t.id;
                 }
-                juce::MidiBuffer mapped;
-                const int blockSize = std::max(1, audioEngine_.getBlockSize());
-                mapped.ensureSize(32768);
-                midiRecordProcessor_.processBlock(incoming, mapped, t.midiPerformance,
-                                                  project_.projectKey, audioEngine_.getSampleRate(),
-                                                  blockSize, t.midiPerformance.recordExpandedChords);
-                if (mapped.isEmpty()) break;
-                if (t.midiClips.empty()) {
+
+                juce::MidiBuffer combined;
+                combined.ensureSize(32768);
+                if (!incomingRaw.isEmpty()) {
+                    const int blockSize = std::max(1, audioEngine_.getBlockSize());
+                    midiRecordProcessor_.processBlock(incomingRaw, combined, t.midiPerformance,
+                                                      project_.projectKey, sr, blockSize,
+                                                      t.midiPerformance.recordExpandedChords);
+                }
+                if (!incomingPad.isEmpty()) {
+                    combined.addEvents(incomingPad, 0, -1, 0);
+                }
+                if (combined.isEmpty()) continue;
+
+                // Locate or create the target MidiClip for this recording pass
+                MidiClip* targetClip = nullptr;
+                if (overdub) {
+                    for (auto& c : t.midiClips) {
+                        if (beat >= c.startBeat && beat <= c.startBeat + c.lengthBeats) {
+                            targetClip = &c;
+                            break;
+                        }
+                    }
+                } else {
+                    auto itClipId = activeMidiRecordClipIds_.find(t.id);
+                    if (itClipId != activeMidiRecordClipIds_.end()) {
+                        for (auto& c : t.midiClips) {
+                            if (c.id == itClipId->second) { targetClip = &c; break; }
+                        }
+                    }
+                }
+                if (!targetClip) {
                     MidiClip mc;
                     mc.id = ProjectModel::generateId("mclip");
+                    mc.sourceId = "src_" + mc.id;
                     mc.name = t.name + "_Take";
-                    mc.startBeat = std::floor(beat / 4.0) * 4.0;
-                    mc.lengthBeats = 16.0;
+                    mc.startBeat = std::max(0.0, std::floor(std::min(beat, recordStartBeat_) / 4.0) * 4.0);
+                    mc.lengthBeats = std::max(4.0, std::ceil((beat - mc.startBeat + 4.0) / 4.0) * 4.0);
+                    mc.scaleAdherenceEnabled = t.scaleAwarenessEnabled;
+                    mc.sourceKey = project_.projectKey;
                     mc.colorHex = t.colorHex;
                     t.midiClips.push_back(std::move(mc));
+                    targetClip = &t.midiClips.back();
+                    activeMidiRecordClipIds_[t.id] = targetClip->id;
                 }
-                RecorderEngine::mergeMidiOverdub(t.midiClips.back(), mapped, beat, audioEngine_.getSampleRate(), project_.bpm, 0.25);
+
+                auto& heldNotes = activeMidiRecordNotes_[t.id];
+                for (const auto metadata : combined) {
+                    const auto msg = metadata.getMessage();
+                    const double absBeat = beat + static_cast<double>(metadata.samplePosition) * beatsPerSample;
+                    const double relBeat = std::max(0.0, absBeat - targetClip->startBeat);
+                    if (relBeat + 0.5 > targetClip->lengthBeats) {
+                        targetClip->lengthBeats = std::ceil((relBeat + 4.0) / 4.0) * 4.0;
+                    }
+                    if (!overdub) {
+                        // In replace (non-overdub) mode, remove/trim any existing clips underneath the new recording range
+                        const std::string activeId = targetClip->id;
+                        const double recStart = targetClip->startBeat;
+                        const double recEnd = recStart + targetClip->lengthBeats;
+                        for (auto cit = t.midiClips.begin(); cit != t.midiClips.end(); ) {
+                            if (cit->id == activeId) { ++cit; continue; }
+                            const double cStart = cit->startBeat;
+                            const double cEnd = cStart + cit->lengthBeats;
+                            if (cEnd <= recStart + 1e-6 || cStart >= recEnd - 1e-6) {
+                                ++cit;
+                                continue;
+                            }
+                            if (cStart >= recStart - 1e-6 && cEnd <= recEnd + 1e-6) {
+                                cit = t.midiClips.erase(cit);
+                                continue;
+                            }
+                            if (cStart < recStart) {
+                                cit->lengthBeats = std::max(0.0625, recStart - cStart);
+                                cit->notes.erase(std::remove_if(cit->notes.begin(), cit->notes.end(),
+                                    [len = cit->lengthBeats](const MidiNote& n) { return n.startBeat >= len; }),
+                                    cit->notes.end());
+                            } else {
+                                const double trimAmt = recEnd - cStart;
+                                cit->startBeat = recEnd;
+                                cit->lengthBeats = std::max(0.0625, cEnd - recEnd);
+                                for (auto& n : cit->notes) n.startBeat -= trimAmt;
+                                cit->notes.erase(std::remove_if(cit->notes.begin(), cit->notes.end(),
+                                    [](const MidiNote& n) { return n.startBeat + n.lengthBeats <= 0.0; }),
+                                    cit->notes.end());
+                                for (auto& n : cit->notes) {
+                                    if (n.startBeat < 0.0) {
+                                        n.lengthBeats = std::max(0.0625, n.lengthBeats + n.startBeat);
+                                        n.startBeat = 0.0;
+                                    }
+                                }
+                            }
+                            ++cit;
+                        }
+                        // Re-acquire targetClip pointer in case vector erased earlier elements
+                        targetClip = nullptr;
+                        for (auto& c : t.midiClips) {
+                            if (c.id == activeId) { targetClip = &c; break; }
+                        }
+                        if (!targetClip) break;
+                    }
+                    if (msg.isNoteOn()) {
+                        MidiNote n;
+                        n.id = ProjectModel::generateId("n");
+                        n.pitch = msg.getNoteNumber();
+                        n.startBeat = relBeat;
+                        n.lengthBeats = 0.25;
+                        n.velocity = std::clamp(msg.getFloatVelocity(), 0.05f, 1.0f);
+                        heldNotes[n.pitch] = { n.id, relBeat };
+                        targetClip->notes.push_back(std::move(n));
+                    } else if (msg.isNoteOff()) {
+                        auto hit = heldNotes.find(msg.getNoteNumber());
+                        if (hit != heldNotes.end()) {
+                            const double dur = std::max(0.0625, relBeat - hit->second.second);
+                            for (auto nit = targetClip->notes.rbegin(); nit != targetClip->notes.rend(); ++nit) {
+                                if (nit->id == hit->second.first) {
+                                    nit->lengthBeats = dur;
+                                    break;
+                                }
+                            }
+                            heldNotes.erase(hit);
+                        }
+                    }
+                }
+
+                if (arrangementView_.getSelectedTrackId() == t.id) {
+                    bottomDock_.getPianoRoll().setTargetClip(targetClip->id);
+                }
+                anyTrackUpdated = true;
+            }
+
+            if (anyTrackUpdated) {
                 arrangementView_.rebuildFromProject();
                 bottomDock_.getPianoRoll().repaint();
-                audioEngine_.rebuildGraph(project_);
-                break;
+                // Do NOT rebuild audio graph mid-recording: rebuilding resets live synth voices
+                // and schedules premature Note-Offs for newly recorded notes while monitoring.
+                setProjectDirty(true);
             }
         }
     }
@@ -1010,6 +1207,10 @@ void MainWorkspaceComponent::handleRecordToggled(bool recording) {
         recordStartBeat_ = audioEngine_.getTransport().getPlayheadBeats();
         lastRecordLoopWrapCount_ = audioEngine_.getTransport().getLoopWrapCount();
         recordingTrackIds_.clear();
+        activeMidiRecordClipIds_.clear();
+        activeMidiRecordNotes_.clear();
+        midiRecordProcessor_.reset();
+        audioEngine_.clearRecordedMidi();
 
         const auto recDir = currentProjectFolder_.empty()
             ? std::filesystem::path(PluginHostManager::getAppDataDir().getChildFile("Recordings").getFullPathName().toStdString())
@@ -1052,6 +1253,14 @@ void MainWorkspaceComponent::handleRecordToggled(bool recording) {
         }
     } else {
         audioEngine_.getTransport().setRecording(false);
+        const bool hadMidiRec = !activeMidiRecordClipIds_.empty();
+        activeMidiRecordClipIds_.clear();
+        activeMidiRecordNotes_.clear();
+        if (hadMidiRec) {
+            arrangementView_.rebuildFromProject();
+            bottomDock_.getPianoRoll().repaint();
+            audioEngine_.rebuildGraph(project_);
+        }
         if (audioEngine_.getRecorder().isAudioRecording()) {
             const auto completedTakes = audioEngine_.getRecorder().stopAllAudioRecording();
             const double rawEndBeat = std::max(recordStartBeat_ + 0.5, audioEngine_.getTransport().getPlayheadBeats());
@@ -1621,7 +1830,7 @@ void MainWorkspaceComponent::dumpViewScreenshots(const juce::File& outputDir) {
     dumpNativeUi("angeldaw.multi_delay", "native_multi_delay.png");
     dumpNativeUi("angeldaw.auto_filter", "native_auto_filter.png");
     dumpNativeUi("angeldaw.multi_comp", "native_multi_comp.png");
-    dumpNativeUi("angeldaw.modulation_suite", "native_modulation_suite.png");
+    dumpNativeUi("angeldaw.phaser_chorus", "native_modulation_suite.png");
 
     // Wave 3A / 3B / 3C Native Instruments
     dumpNativeUi("angeldaw.quick_sampler", "native_quick_sampler.png");
@@ -1752,6 +1961,108 @@ void MainWorkspaceComponent::dumpViewScreenshots(const juce::File& outputDir) {
             saveComp(*ui, "shot_reverb_convolution.png");
             ui->setLookAndFeel(nullptr);
         }
+    }
+
+    // 14. v1.0.0 Candidate 3: Noise Gate Pop-Out (scrolling level/envelope visualizer + Threshold/Return + OPEN badge)
+    if (auto dev = NativeDeviceRegistry::createDevice("angeldaw.noise_gate")) {
+        dev->prepareToPlay(48000.0, 512);
+        juce::AudioBuffer<float> ngBuf(2, 512);
+        juce::MidiBuffer ngMidi;
+        double phase = 0.0;
+        for (int b = 0; b < 48; ++b) {
+            const float amp = (b < 14 || (b >= 30 && b < 38)) ? 0.002f : 0.35f;
+            for (int i = 0; i < 512; ++i) {
+                const float s = amp * std::sin(static_cast<float>(phase));
+                phase += 6.28318530717958647692 * 220.0 / 48000.0;
+                ngBuf.setSample(0, i, s);
+                ngBuf.setSample(1, i, s);
+            }
+            dev->processBlock(ngBuf, ngMidi);
+        }
+        if (auto ui = createNativeDevicePopOutComponent(dev)) {
+            ui->setLookAndFeel(&lookAndFeel_);
+            ui->resized();
+            saveComp(*ui, "shot_noise_gate.png");
+            ui->setLookAndFeel(nullptr);
+        }
+    }
+
+    // 15. v1.0.0 Candidate 3: Multi-Comp (ELECTRO + ARC + CEILING + GATE + RVox Upfront Vocal preset)
+    if (auto dev = NativeDeviceRegistry::createDevice("angeldaw.multi_comp")) {
+        dev->prepareToPlay(48000.0, 512);
+        for (int i = 0; i < dev->getNumPrograms(); ++i) {
+            if (dev->getProgramName(i) == "RVox Upfront Vocal") {
+                dev->loadPreset(i);
+                break;
+            }
+        }
+        juce::AudioBuffer<float> mcBuf(2, 512);
+        juce::MidiBuffer mcMidi;
+        double phase = 0.0;
+        for (int b = 0; b < 24; ++b) {
+            for (int i = 0; i < 512; ++i) {
+                const float s = 0.35f * std::sin(static_cast<float>(phase));
+                phase += 6.28318530717958647692 * 240.0 / 48000.0;
+                mcBuf.setSample(0, i, s);
+                mcBuf.setSample(1, i, s);
+            }
+            dev->processBlock(mcBuf, mcMidi);
+        }
+        if (auto ui = createNativeDevicePopOutComponent(dev)) {
+            ui->setLookAndFeel(&lookAndFeel_);
+            ui->resized();
+            saveComp(*ui, "shot_multicomp_arc.png");
+            ui->setLookAndFeel(nullptr);
+        }
+    }
+
+    // 16. v1.0.0 Candidate 3: PadChordsPanel + Per-Track MIDI Scale Mapping in PianoRoll
+    if (commandManager_.getPanelState().mixerVisible) {
+        commandManager_.toggleMixer();
+    }
+    if (commandManager_.getPanelState().drumSequencerVisible) {
+        commandManager_.toggleDrumSequencer();
+    }
+    commandManager_.toggleClipEditorForTrackType(TrackType::Midi);
+    for (auto& t : project_.tracks) {
+        if (t.name == "MIDI Keys" && !t.midiClips.empty()) {
+            const auto savedPerf = t.midiPerformance;
+            t.midiPerformance.scaleMapEnabled = true;
+            t.midiPerformance.followProjectScale = true;
+            t.midiPerformance.whiteKeysMapToScale = true;
+            t.midiPerformance.chordModeEnabled = true;
+            t.midiPerformance.chordShape = ChordShape::Seventh;
+            t.midiPerformance.chordVoicing = ChordVoicing::Drop2;
+            t.midiPerformance.padChordsEnabled = true;
+            t.midiPerformance.padBankMode = PadBankMode::Progression;
+            t.midiPerformance.progressionPresetIndex = 0;
+            bottomDock_.getPianoRoll().setTargetClip(t.midiClips.front().id);
+            resized();
+            saveComp(bottomDock_.getPianoRoll(), "shot_pad_chords.png");
+            t.midiPerformance = savedPerf;
+            bottomDock_.getPianoRoll().setTargetClip(t.midiClips.front().id);
+            break;
+        }
+    }
+
+    // 17. v1.0.0 Candidate 3: ArrangementView with Nested Group Tracks & Bar-1 Playhead
+    {
+        std::string drumsId, kickId, snareId;
+        for (const auto& t : project_.tracks) {
+            if (t.type == TrackType::Group && t.name == "DRUMS") drumsId = t.id;
+            else if (t.name == "808 Kick") kickId = t.id;
+            else if (t.name == "Trap Snare") snareId = t.id;
+        }
+        if (!drumsId.empty() && !kickId.empty() && !snareId.empty()) {
+            const auto punchBusId = project_.groupTracks({ kickId, snareId }, "PUNCH BUS");
+            if (!punchBusId.empty()) {
+                project_.moveTrack(punchBusId, drumsId, true, false);
+            }
+        }
+        audioEngine_.getTransport().setPlayheadBeats(0.0);
+        arrangementView_.rebuildFromProject();
+        resized();
+        saveComp(arrangementView_, "shot_arrangement_groups.png");
     }
 }
 

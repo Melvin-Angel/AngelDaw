@@ -97,8 +97,9 @@ public:
     bool isMetronomeEnabled() const noexcept { return metronomeEnabled_.load(std::memory_order_relaxed); }
     void setTimeSigNumerator(int num) noexcept { timeSigNum_.store(std::max(1, num), std::memory_order_relaxed); }
 
-    // Drain incoming hardware MIDI for MIDI Overdub UI merging
-    void drainRecordedMidi(juce::MidiBuffer& outBuffer);
+    // Drain incoming hardware/QWERTY/pad MIDI for recording & MIDI Overdub UI merging
+    void drainRecordedMidi(juce::MidiBuffer& outRawBuffer, juce::MidiBuffer* outPadBuffer = nullptr);
+    void clearRecordedMidi();
     void triggerPreviewNote(int midiPitch, float velocity);
     void triggerPadNotes(const std::string& trackId, const int* notes, int noteCount, float velocity);
     void releasePadNotes(const std::string& trackId, const int* notes, int noteCount);
@@ -168,7 +169,8 @@ public:
     bool exportAudio(const ProjectModel& project, const std::filesystem::path& outPath, const ExportOptions& opts, std::string* outError = nullptr);
     bool exportMidiFile(const ProjectModel& project, const std::filesystem::path& outMidPath);
     bool freezeTrackToWav(const ProjectModel& project, const std::string& trackId,
-                           const std::filesystem::path& outWavPath, double lengthBeats);
+                           const std::filesystem::path& outWavPath, double lengthBeats,
+                           double startBeat = 0.0);
 
     // AudioIODeviceCallback
     void audioDeviceIOCallbackWithContext(const float* const* inputChannelData,
@@ -219,6 +221,7 @@ private:
     std::array<DeviceMidiSlot, 8> incomingDeviceMidi_{};
     int numDeviceMidiSlots_ = 0;
     juce::MidiBuffer overdubMidi_;
+    juce::MidiBuffer overdubPadMidi_;
     juce::SpinLock midiLock_;
 
     // Preallocated audio-thread swap buffers for per-source MIDI routing

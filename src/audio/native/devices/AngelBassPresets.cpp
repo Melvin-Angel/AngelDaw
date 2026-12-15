@@ -254,10 +254,67 @@ const std::vector<SynthPreset>& getAngelBassPresets() {
         };
 
         std::vector<SynthPreset> out;
-        out.reserve(std::size(specs));
+        out.reserve(std::size(specs) + 6);
         for (const auto& s : specs) {
             out.push_back(buildBassPreset(s));
         }
+
+        auto addModernBass = [&](const BassPresetSpec& spec,
+                                 float fmGrit, float lfoRate, float lfoSync,
+                                 float lfoDepth, float lfoTarget, float lfoShape) {
+            auto p = buildBassPreset(spec);
+            p.params["fm_grit"] = fmGrit;
+            p.params["mod_lfo_rate"] = lfoRate;
+            p.params["mod_lfo_sync"] = lfoSync;
+            p.params["mod_lfo_depth"] = lfoDepth;
+            p.params["mod_lfo_target"] = lfoTarget;
+            p.params["mod_lfo_shape"] = lfoShape;
+            out.push_back(std::move(p));
+        };
+
+        // Vital / Serum-inspired modulated bass showcase presets
+        addModernBass(
+            { "Serum Wobble Sub", SynthGenre::Trap, SynthCategory::SubMoog,
+              "Tempo-synced Saw-Down wobble filter bass with Acid 303 bite & sub octave",
+              2, 42.0f, 1800.0f, 52.0f, 1, 780.0f, 38.0f, 35.0f, 0.0f, 32.0f, 68.0f, true,
+              1, 100.0f, 1, 0.0f, 75.0f, 45.0f, 0, 0.0f, 30.0f, 1, 0, 55.0f, 3, 0.58f, 24.0f },
+            28.0f, 4.0f, 1.0f, 82.0f, 0.0f, 2.0f);
+
+        addModernBass(
+            { "Neuro Reese Morph", SynthGenre::Trap, SynthCategory::Reese,
+              "Aggressive FM Grit + LFO Notch Sweep neurofunk Reese with mono-safe sub",
+              3, 38.0f, 2400.0f, 76.0f, 3, 3200.0f, 55.0f, 92.0f, 65.0f, 55.0f, 58.0f, true,
+              1, 100.0f, 4, 0.0f, 82.0f, 35.0f, 3, 24.0f, 32.0f, 3, 0, 74.0f, 1, 0.44f, 28.0f },
+            68.0f, 1.5f, 1.0f, 86.0f, 2.0f, 0.0f);
+
+        addModernBass(
+            { "FM Growl Bass", SynthGenre::Trap, SynthCategory::Reese,
+              "Snarling LFO-modulated FM Grit & Wavefold growl bass with talking midrange",
+              3, 45.0f, 2100.0f, 88.0f, 3, 2400.0f, 68.0f, 74.0f, 52.0f, 42.0f, 52.0f, true,
+              1, 95.0f, 4, 0.0f, 86.0f, 28.0f, 1, 20.0f, 28.0f, 3, 0, 82.0f, 4, 0.62f, 20.0f },
+            55.0f, 3.0f, 1.0f, 90.0f, 1.0f, 1.0f);
+
+        addModernBass(
+            { "Acid 303 Squelch", SynthGenre::Trap, SynthCategory::SubMoog,
+              "Classic screaming 303 acid bass with LFO PWM morph & resonant filter snap",
+              2, 56.0f, 950.0f, 64.0f, 2, 620.0f, 88.0f, 22.0f, 0.0f, 48.0f, 58.0f, false,
+              1, 90.0f, 1, 0.0f, 88.0f, 42.0f, 0, 0.0f, 24.0f, 0, 0, 30.0f, 3, 0.78f, 16.0f },
+            18.0f, 2.0f, 1.0f, 76.0f, 3.0f, 0.0f);
+
+        addModernBass(
+            { "Cyber Donk 808", SynthGenre::Afrobeats, SynthCategory::Bass808,
+              "Punchy Organ-Donk FM knock 808 with Wavefold grit & tight club decay",
+              0, 82.0f, 1050.0f, 68.0f, 3, 2800.0f, 44.0f, 18.0f, 0.0f, 30.0f, 74.0f, false,
+              0, 100.0f, 3, 12.0f, 48.0f, 0.0f, 4, 78.0f, 42.0f, 3, 2, 34.0f, 2, 0.28f, 12.0f },
+            42.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+
+        addModernBass(
+            { "Liquid Pitch Wobble", SynthGenre::RnB, SynthCategory::SubMoog,
+              "Warm Ladder sub with subtle LFO pitch wobble & silky >120 Hz stereo chorus",
+              2, 26.0f, 1900.0f, 32.0f, 1, 1350.0f, 28.0f, 68.0f, 20.0f, 65.0f, 66.0f, false,
+              2, 100.0f, 2, 0.0f, 62.0f, 35.0f, 0, 0.0f, 30.0f, 1, 0, 44.0f, 2, 0.24f, 68.0f },
+            12.0f, 3.5f, 0.0f, 22.0f, 4.0f, 0.0f);
+
         return out;
     }();
     return presets;

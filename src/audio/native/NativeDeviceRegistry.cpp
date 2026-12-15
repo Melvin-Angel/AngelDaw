@@ -8,13 +8,16 @@
 #include "devices/DownsamplerDevice.h"
 #include "devices/DrumBussDevice.h"
 #include "devices/DynamicEqDevice.h"
+#include "devices/FormantMorphDevice.h"
 #include "devices/HalfTimeDevice.h"
 #include "devices/ModulationSuiteDevice.h"
 #include "devices/MultiCompDevice.h"
+#include "devices/NoiseGateDevice.h"
 #include "devices/MultiDelayDevice.h"
 #include "devices/MultiReverbDevice.h"
 #include "devices/MultiSamplerDevice.h"
 #include "devices/OttMultibandDevice.h"
+#include "devices/PhaseDisperserDevice.h"
 #include "devices/QuickSamplerDevice.h"
 #include "devices/RoarDistortionDevice.h"
 #include "devices/TremoloAutoPanDevice.h"
@@ -43,10 +46,11 @@ NativeDeviceDescriptor makeDescriptor(const std::string& defaultRole) {
 const std::vector<NativeDeviceDescriptor>& NativeDeviceRegistry::getAllDescriptors() {
     static const std::vector<NativeDeviceDescriptor> descriptors = []() {
         std::vector<NativeDeviceDescriptor> list;
-        list.reserve(19);
+        list.reserve(20);
 
         // Dynamics
         list.push_back(makeDescriptor<MultiCompDevice>("compressor"));
+        list.push_back(makeDescriptor<NoiseGateDevice>("gate"));
         list.push_back(makeDescriptor<OttMultibandDevice>("multiband_comp"));
         list.push_back(makeDescriptor<TruePeakLimiterDevice>("limiter"));
 
@@ -69,6 +73,8 @@ const std::vector<NativeDeviceDescriptor>& NativeDeviceRegistry::getAllDescripto
         // Creative & Lo-Fi / Vocal & Pitch
         list.push_back(makeDescriptor<HalfTimeDevice>("halftime"));
         list.push_back(makeDescriptor<DownsamplerDevice>("downsampler"));
+        list.push_back(makeDescriptor<FormantMorphDevice>("formant"));
+        list.push_back(makeDescriptor<PhaseDisperserDevice>("disperser"));
         list.push_back(makeDescriptor<AngelTuneDevice>("pitch"));
 
         // Instruments

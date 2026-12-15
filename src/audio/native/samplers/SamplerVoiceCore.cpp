@@ -195,6 +195,7 @@ void SamplerVoiceCore::noteOn(const SampleAsset* asset,
     v.startBound = s0;
     v.endBound = s1;
     v.reverse = params.reverse;
+    v.fixedPitch = params.fixedPitch;
     v.mode = params.playbackMode;
     v.loopMode = params.loopMode;
     v.loopStart = std::clamp(params.loopStartSample, s0, s1 - 2);
@@ -322,7 +323,7 @@ void SamplerVoiceCore::renderBlock(juce::AudioBuffer<float>& outBuffer,
             v.currentPitchMidi += v.glideCoeff * (v.targetPitchMidi - v.currentPitchMidi);
             v.pitchEnvLevel *= v.pitchEnvCoeff;
 
-            double semitones = (v.currentPitchMidi - static_cast<double>(params.rootKeyMidi))
+            double semitones = (v.fixedPitch ? 0.0 : (v.currentPitchMidi - static_cast<double>(params.rootKeyMidi)))
                              + static_cast<double>(params.transposeSemitones)
                              + static_cast<double>(params.detuneCents * 0.01f)
                              + static_cast<double>(params.pitchBendSemitones)

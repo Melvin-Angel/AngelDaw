@@ -32,14 +32,14 @@ int main() {
     assert(!transport.isPlaying());
     assert(transport.getPlayheadSample() == 66150);
 
-    // Double press Space: t=3000ms (starts playing from 66150), advance, then t=3150ms (<300ms) -> returns to 66150
+    // Double press Space: t=3000ms (resumes from 66150), advance, then t=3150ms (<300ms) -> returns to last placed playhead (44100) and plays!
     transport.handleSpaceKeyPress(3000);
     assert(transport.isPlaying());
     transport.advancePlayhead(10000);
     assert(transport.getPlayheadSample() == 76150);
     transport.handleSpaceKeyPress(3150);
-    assert(!transport.isPlaying());
-    assert(transport.getPlayheadSample() == 66150);
+    assert(transport.isPlaying());
+    assert(transport.getPlayheadSample() == 44100);
 
     // 2. Mutually exclusive Shift+Tab panel toggling & Tab / Ctrl+Tab / F3
     AngelDawCommandManager cmdMgr;

@@ -249,6 +249,7 @@ void RoarDistortionDevice::resetNative() {
     fbLpStateL_ = fbLpStateR_ = 0.0f;
     fbHpStateL_ = fbHpStateR_ = 0.0f;
     fbHpPrevInL_ = fbHpPrevInR_ = 0.0f;
+    fbGateEnv_ = 0.0f;
 
     xoverLowL_.reset(); xoverLowR_.reset();
     xoverHighL_.reset(); xoverHighR_.reset();
@@ -273,8 +274,9 @@ float RoarDistortionDevice::evaluateShaperSample(ShaperType type,
     const float amt = std::clamp(amountPct * 0.01f, 0.0f, 1.0f);
     if (amt <= 0.0001f) return input;
 
-    const float driveGain = std::pow(10.0f, std::clamp(driveDb, 0.0f, 36.0f) / 20.0f);
-    const float x = input * driveGain + std::clamp(bias, -1.0f, 1.0f) * 0.5f;
+    const float driveGain = std::pow(10.0f, std::clamp(driveDb, 0.0f, 36.0f) / 24.0f);
+    const float biasOffset = std::clamp(bias, -1.0f, 1.0f) * 0.35f;
+    const float x = input * driveGain + biasOffset;
     float y = x;
 
     switch (type) {
@@ -338,8 +340,17 @@ float RoarDistortionDevice::processStageSample(ShaperType type,
     const float amt = std::clamp(amountPct * 0.01f, 0.0f, 1.0f);
     if (amt <= 0.0001f) return input;
 
-    const float driveGain = std::pow(10.0f, std::clamp(driveDb, 0.0f, 36.0f) / 20.0f);
-    const float x = input * driveGain + std::clamp(bias, -1.0f, 1.0f) * 0.5f;
+    // Gentle pre-shaper conditioning to keep high-frequency intermodulation musical
+    state.preLpState += usLpAlpha * (input - state.preLpState);
+    const float condIn = 0.75f * input + 0.25f * state.preLpState;
+
+    // Musical drive scaling: smooth curve so 0..36 dB maps to rich saturation instead of instant square-wave slam
+    const float driveGain = std::pow(10.0f, std::clamp(driveDb, 0.0f, 36.0f) / 24.0f);
+    const float biasOffset = std::clamp(bias, -1.0f, 1.0f) * 0.35f;
+    const float x = condIn * driveGain + biasOffset;
+
+    // Compute zero-input DC offset for this bias so silence stays strictly at 0.0
+    const float biasZero = (std::abs(biasOffset) > 1.0e-5f) ? std::tanh(biasOffset) : 0.0f;
 
     auto adaa1 = [&](float adCur, float directVal) noexcept -> float {
         const float dx = x - state.prevX;
@@ -413,15 +424,20 @@ float RoarDistortionDevice::processStageSample(ShaperType type,
         }
     }
 
-    // 1-pole DC blocker (~18 Hz HPF) to eliminate bias/asymmetry/rectify DC before downstream stages
+    // Subtract bias zero-point DC before DC blocker so silence never produces a transient impulse
+    y -= biasZero;
+
+    // 1-pole DC blocker (~18 Hz HPF) to eliminate asymmetry/rectify DC before downstream stages
     const float dcOut = y - state.dcPrevIn + dcCoeff * state.dcPrevOut;
     state.dcPrevIn = y;
     state.dcPrevOut = dcOut;
 
-    // Gentle inter-stage ultrasonic conditioning (~18 kHz LPF)
+    // Gentle inter-stage ultrasonic conditioning (~16 kHz LPF)
     state.usLpState += usLpAlpha * (dcOut - state.usLpState);
 
-    const float shaped = std::clamp(state.usLpState, -2.0f, 2.0f);
+    // Musical output leveling: keep stage output controlled as drive rises
+    const float stageTrim = 1.0f / (1.0f + 0.14f * std::max(0.0f, driveGain - 1.0f));
+    const float shaped = std::clamp(state.usLpState * stageTrim, -1.6f, 1.6f);
     return input + amt * (shaped - input);
 }
 
@@ -491,9 +507,13 @@ void RoarDistortionDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
     const float hpAlpha = std::exp(-2.0f * kPi * fbHpFc / static_cast<float>(sr));
     const float fbSign = (fbInvert_->load(std::memory_order_relaxed) >= 0.5f) ? -1.0f : 1.0f;
 
-    // Per-stage DC blocker (~18 Hz) and ultrasonic conditioning (~18 kHz) coefficients
+    // Feedback envelope gate coefficients (fast attack ~1ms, smooth release ~180ms)
+    const float fbEnvAtk = 1.0f - std::exp(-1.0f / static_cast<float>(0.001 * sr));
+    const float fbEnvRel = 1.0f - std::exp(-1.0f / static_cast<float>(0.180 * sr));
+
+    // Per-stage DC blocker (~18 Hz) and musical anti-fizz conditioning (~15 kHz) coefficients
     const float dcCoeff = std::exp(-2.0f * kPi * 18.0f / static_cast<float>(sr));
-    const float usFc = std::min(18000.0f, static_cast<float>(0.42 * sr));
+    const float usFc = std::min(15000.0f, static_cast<float>(0.40 * sr));
     const float usLpAlpha = 1.0f - std::exp(-2.0f * kPi * usFc / static_cast<float>(sr));
 
     float* chL = buffer.getWritePointer(0);
@@ -518,10 +538,17 @@ void RoarDistortionDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
         const float rawInL = chL[i];
         const float rawInR = (numCh > 1) ? chR[i] : rawInL;
 
-        // Read feedback from delay line
+        // Track input level so feedback decays cleanly to silence when no audio is playing
+        const float rawPeak = std::max(std::abs(rawInL), std::abs(rawInR));
+        const float envCoeff = (rawPeak > fbGateEnv_) ? fbEnvAtk : fbEnvRel;
+        fbGateEnv_ += envCoeff * (rawPeak - fbGateEnv_);
+        // Smooth gate: 0 below -66 dBFS (0.0005), 1 above -48 dBFS (0.004)
+        const float fbGate = std::clamp((fbGateEnv_ - 0.0005f) / 0.0035f, 0.0f, 1.0f);
+
+        // Read feedback from delay line (gain-normalized & gated to prevent idle self-oscillation)
         float fbTapL = 0.0f;
         float fbTapR = 0.0f;
-        if (fbMask_ > 0 && fbAmt > 0.0001f) {
+        if (fbMask_ > 0 && fbAmt > 0.0001f && fbGate > 0.0001f) {
             const float delaySamples = std::clamp(static_cast<float>(fbMs * 0.001 * sr), 1.0f, static_cast<float>(fbMask_ - 2));
             const int d0 = static_cast<int>(delaySamples);
             const float frac = delaySamples - static_cast<float>(d0);
@@ -534,12 +561,21 @@ void RoarDistortionDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
             fbHpStateL_ = hpAlpha * (fbHpStateL_ + fbTapL - fbHpPrevInL_);
             fbHpPrevInL_ = fbTapL;
             fbLpStateL_ += lpAlpha * (fbHpStateL_ - fbLpStateL_);
-            fbTapL = std::tanh(fbLpStateL_) * fbAmt * fbSign;
 
             fbHpStateR_ = hpAlpha * (fbHpStateR_ + fbTapR - fbHpPrevInR_);
             fbHpPrevInR_ = fbTapR;
             fbLpStateR_ += lpAlpha * (fbHpStateR_ - fbLpStateR_);
-            fbTapR = std::tanh(fbLpStateR_) * fbAmt * fbSign;
+
+            // Scale feedback so high drive stages cannot push loop gain > 0.85
+            const float effectiveFb = std::min(0.82f, fbAmt * 0.65f) * fbGate * fbSign;
+            fbTapL = std::tanh(fbLpStateL_ * 0.8f) * effectiveFb;
+            fbTapR = std::tanh(fbLpStateR_ * 0.8f) * effectiveFb;
+        } else if (fbMask_ > 0) {
+            // Gently decay feedback filter states when gated off
+            fbLpStateL_ *= 0.99f;
+            fbLpStateR_ *= 0.99f;
+            fbHpStateL_ *= 0.99f;
+            fbHpStateR_ *= 0.99f;
         }
 
         const float inL = rawInL + fbTapL;
@@ -600,10 +636,10 @@ void RoarDistortionDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
             }
         }
 
-        // Write bounded signal to feedback delay line
+        // Write bounded signal to feedback delay line (decays to 0 when gated)
         if (fbMask_ > 0) {
-            fbDelayL_[static_cast<size_t>(fbWritePos_)] = std::tanh(outL * 0.9f);
-            fbDelayR_[static_cast<size_t>(fbWritePos_)] = std::tanh(outR * 0.9f);
+            fbDelayL_[static_cast<size_t>(fbWritePos_)] = std::tanh(outL * 0.65f) * fbGate;
+            fbDelayR_[static_cast<size_t>(fbWritePos_)] = std::tanh(outR * 0.65f) * fbGate;
             fbWritePos_ = (fbWritePos_ + 1) & fbMask_;
         }
 

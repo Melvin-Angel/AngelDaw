@@ -76,6 +76,8 @@ private:
     ComputerMidiKeyboard computerMidi_;
     MidiScaleChordProcessor midiRecordProcessor_;
     std::string midiRecordTrackId_;
+    std::unordered_map<std::string, std::string> activeMidiRecordClipIds_;
+    std::unordered_map<std::string, std::unordered_map<int, std::pair<std::string, double>>> activeMidiRecordNotes_;
     std::unique_ptr<juce::FileChooser> fileChooser_;
     std::unique_ptr<AudioCleanupWindow> audioCleanupWindow_;
     juce::TooltipWindow tooltipWindow_{ this, 180 };

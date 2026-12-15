@@ -260,6 +260,128 @@ std::string ProjectModel::groupTracks(const std::vector<std::string>& trackIds, 
     return grpId;
 }
 
+bool ProjectModel::moveTrack(const std::string& trackId,
+                             const std::string& targetTrackId,
+                             bool dropIntoGroup,
+                             bool insertAfter) {
+    if (trackId.empty() || targetTrackId.empty() || trackId == targetTrackId) return false;
+
+    auto isDescendantOf = [&](const std::string& candidateId, const std::string& ancestorId) -> bool {
+        std::string cur = candidateId;
+        int guard = 0;
+        while (!cur.empty() && guard++ < 16) {
+            if (cur == ancestorId) return true;
+            const auto* t = findTrackById(cur);
+            if (!t) break;
+            cur = t->parentGroupId;
+        }
+        return false;
+    };
+
+    // Prevent dropping a group into itself or its own descendants
+    if (isDescendantOf(targetTrackId, trackId)) return false;
+
+    const TrackModel* srcPtr = findTrackById(trackId);
+    const TrackModel* tgtPtr = findTrackById(targetTrackId);
+    if (!srcPtr || !tgtPtr) return false;
+    if (srcPtr->type == TrackType::Return || srcPtr->type == TrackType::Master) return false;
+    if (tgtPtr->type == TrackType::Return || tgtPtr->type == TrackType::Master) return false;
+
+    // Extract moved track + all its descendants in relative order
+    std::vector<TrackModel> movedSubtree;
+    std::vector<TrackModel> remaining;
+    remaining.reserve(tracks.size());
+    for (auto& t : tracks) {
+        if (t.id == trackId || isDescendantOf(t.id, trackId)) {
+            movedSubtree.push_back(std::move(t));
+        } else {
+            remaining.push_back(std::move(t));
+        }
+    }
+    if (movedSubtree.empty()) return false;
+
+    // Locate target in remaining
+    size_t targetIdx = remaining.size();
+    for (size_t i = 0; i < remaining.size(); ++i) {
+        if (remaining[i].id == targetTrackId) {
+            targetIdx = i;
+            break;
+        }
+    }
+    if (targetIdx >= remaining.size()) {
+        // Restore on unexpected failure
+        for (auto& m : movedSubtree) remaining.push_back(std::move(m));
+        tracks = std::move(remaining);
+        return false;
+    }
+
+    auto& tgt = remaining[targetIdx];
+    auto& movedRoot = movedSubtree.front();
+    size_t insertPos = targetIdx;
+
+    if (dropIntoGroup && tgt.type == TrackType::Group) {
+        movedRoot.parentGroupId = tgt.id;
+        tgt.folded = false;
+        insertPos = targetIdx + 1;
+        // Append after existing descendants of target group
+        while (insertPos < remaining.size()) {
+            // Check if remaining[insertPos] is a descendant of tgt.id
+            bool isDesc = false;
+            std::string cur = remaining[insertPos].parentGroupId;
+            int guard = 0;
+            while (!cur.empty() && guard++ < 16) {
+                if (cur == tgt.id) { isDesc = true; break; }
+                const TrackModel* p = nullptr;
+                for (const auto& r : remaining) {
+                    if (r.id == cur) { p = &r; break; }
+                }
+                if (!p) break;
+                cur = p->parentGroupId;
+            }
+            if (!isDesc) break;
+            ++insertPos;
+        }
+    } else if (!insertAfter) {
+        movedRoot.parentGroupId = tgt.parentGroupId;
+        insertPos = targetIdx;
+    } else {
+        if (tgt.type == TrackType::Group && tgt.folded) {
+            // Skip past all folded descendants and place as sibling after the group
+            movedRoot.parentGroupId = tgt.parentGroupId;
+            insertPos = targetIdx + 1;
+            while (insertPos < remaining.size()) {
+                bool isDesc = false;
+                std::string cur = remaining[insertPos].parentGroupId;
+                int guard = 0;
+                while (!cur.empty() && guard++ < 16) {
+                    if (cur == tgt.id) { isDesc = true; break; }
+                    const TrackModel* p = nullptr;
+                    for (const auto& r : remaining) {
+                        if (r.id == cur) { p = &r; break; }
+                    }
+                    if (!p) break;
+                    cur = p->parentGroupId;
+                }
+                if (!isDesc) break;
+                ++insertPos;
+            }
+        } else if (tgt.type == TrackType::Group) {
+            // Inserting directly below an unfolded group places it as first child of that group
+            movedRoot.parentGroupId = tgt.id;
+            insertPos = targetIdx + 1;
+        } else {
+            movedRoot.parentGroupId = tgt.parentGroupId;
+            insertPos = targetIdx + 1;
+        }
+    }
+
+    remaining.insert(remaining.begin() + static_cast<ptrdiff_t>(insertPos),
+                     std::make_move_iterator(movedSubtree.begin()),
+                     std::make_move_iterator(movedSubtree.end()));
+    tracks = std::move(remaining);
+    return true;
+}
+
 void ProjectModel::ungroupTrack(const std::string& groupId, std::vector<std::string>* outRemovedSlotIds) {
     std::string grandParent;
     if (const auto* grp = findTrackById(groupId)) {

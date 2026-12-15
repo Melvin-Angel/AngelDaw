@@ -125,6 +125,10 @@ public:
     TrackModel& addReturnTrack(const std::string& name, const std::string& colorHex = "#8C7853");
     std::string groupTracks(const std::vector<std::string>& trackIds, const std::string& groupName = "Group");
     void ungroupTrack(const std::string& groupId, std::vector<std::string>* outRemovedSlotIds = nullptr);
+    bool moveTrack(const std::string& trackId,
+                   const std::string& targetTrackId,
+                   bool dropIntoGroup,
+                   bool insertAfter);
 
     // Scale & Key operations
     void setTrackScaleAwareness(const std::string& trackId, bool enabled);

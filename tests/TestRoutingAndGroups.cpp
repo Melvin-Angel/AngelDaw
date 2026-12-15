@@ -207,6 +207,114 @@ int main() {
         assert(std::abs(tp.tracks.front().audioClips.front().startBeat - 4.0) < 1e-6);
     }
 
+    // 6. Track Drag-Reorder & Grouping (moveTrack: up/down, into group, out of group, folded group, cycle guard)
+    {
+        auto req = [](bool cond, const char* msg) {
+            if (!cond) {
+                std::cerr << "REQUIRE FAILED in TestRoutingAndGroups: " << msg << "\n";
+                std::exit(1);
+            }
+        };
+        ProjectModel mp;
+        const std::string t1 = mp.addTrack(TrackType::Audio, "Vox").id;
+        const std::string t2 = mp.addTrack(TrackType::Audio, "Kick").id;
+        const std::string t3 = mp.addTrack(TrackType::Audio, "Snare").id;
+        const std::string t4 = mp.addTrack(TrackType::Midi, "Lead").id;
+        const std::string grpId = mp.groupTracks({ t2, t3 }, "Drums");
+
+        // Reorder Lead before Vox
+        req(mp.moveTrack(t4, t1, false, false), "move Lead before Vox");
+        req(mp.tracks[0].id == t4, "Lead is now track 0");
+
+        // Drop Vox into Drums group
+        req(mp.moveTrack(t1, grpId, true, false), "drop Vox into Drums");
+        req(mp.findTrackById(t1)->parentGroupId == grpId, "Vox parentGroupId == grpId");
+
+        // Cycle guard: cannot drop Drums into its own child Vox
+        req(!mp.moveTrack(grpId, t1, false, false), "cycle guard rejects dropping group onto child");
+
+        // Fold Drums and move Lead after folded Drums -> Lead stays top-level after group subtree
+        mp.findTrackById(grpId)->folded = true;
+        req(mp.moveTrack(t4, grpId, false, true), "move Lead after folded Drums");
+        req(mp.findTrackById(t4)->parentGroupId.empty(), "Lead remains top-level after folded group");
+        req(mp.tracks.back().id == t4, "Lead placed after all children of folded Drums");
+
+        // Move Vox out of Drums by dropping before Lead
+        req(mp.moveTrack(t1, t4, false, false), "move Vox out of Drums before Lead");
+        req(mp.findTrackById(t1)->parentGroupId.empty(), "Vox ungrouped cleanly");
+
+        // Audio graph rebuilds cleanly after reorders
+        auto snap = AudioGraphBuilder::buildSnapshot(mp, 48000.0, 256);
+        req(snap != nullptr && !snap->evalOrder.empty(), "AudioGraphBuilder snapshot valid after reorder");
+    }
+
+    // 7. Bit-Exact Linear Master Summing & NaN/Inf Sanitization (No hidden soft clipper)
+    {
+        #define REQUIRE(cond)                                                               \
+            do {                                                                            \
+                if (!(cond)) {                                                              \
+                    std::cerr << "REQUIRE FAILED in TestRoutingAndGroups: " #cond "\n";    \
+                    return 1;                                                               \
+                }                                                                           \
+            } while (false)
+
+        ProjectModel linProj;
+        const std::string trkId = linProj.addTrack(TrackType::Audio, "UnitySine").id;
+        auto* trk = linProj.findTrackById(trkId);
+        REQUIRE(trk != nullptr);
+        trk->volumeDb = 0.0f;
+        trk->pan = 0.0f;
+
+        constexpr int kBlockSize = 256;
+        auto snap = AudioGraphBuilder::buildSnapshot(linProj, 48000.0, kBlockSize);
+        auto* node = snap->findNodeByTrackId(trkId);
+        REQUIRE(node != nullptr);
+
+        node->hasInputSource = true;
+        std::vector<float> expected(kBlockSize, 0.0f);
+        for (int i = 0; i < kBlockSize; ++i) {
+            // -3 dBFS (0.7071f) sine wave
+            const float s = 0.7071f * std::sin(2.0f * juce::MathConstants<float>::pi * 440.0f * static_cast<float>(i) / 48000.0f);
+            expected[static_cast<size_t>(i)] = s;
+            node->inputSource.setSample(0, i, s);
+            node->inputSource.setSample(1, i, s);
+        }
+
+        juce::AudioBuffer<float> out(2, kBlockSize);
+        AudioGraphBuilder::renderBlock(*snap, out, kBlockSize);
+
+        for (int i = 0; i < kBlockSize; ++i) {
+            REQUIRE(std::abs(out.getSample(0, i) - expected[static_cast<size_t>(i)]) < 1e-5f);
+            REQUIRE(std::abs(out.getSample(1, i) - expected[static_cast<size_t>(i)]) < 1e-5f);
+        }
+
+        // Verify > 0 dBFS linear headroom is preserved (no hidden tanh compression below +/-8.0f)
+        for (int i = 0; i < kBlockSize; ++i) {
+            node->inputSource.setSample(0, i, 1.5f);
+            node->inputSource.setSample(1, i, -1.5f);
+        }
+        AudioGraphBuilder::renderBlock(*snap, out, kBlockSize);
+        REQUIRE(std::abs(out.getSample(0, 64) - 1.5f) < 1e-5f);
+        REQUIRE(std::abs(out.getSample(1, 64) + 1.5f) < 1e-5f);
+
+        // Verify NaN / Inf inputs are cleanly sanitized to 0.0f without corrupting subsequent finite stereo samples
+        node->inputSource.setSample(0, 0, std::numeric_limits<float>::quiet_NaN());
+        node->inputSource.setSample(1, 0, std::numeric_limits<float>::infinity());
+        node->inputSource.setSample(0, 1, -std::numeric_limits<float>::infinity());
+        node->inputSource.setSample(1, 1, 0.5f);
+        node->inputSource.setSample(0, 2, 0.5f);
+        node->inputSource.setSample(1, 2, 0.5f);
+        AudioGraphBuilder::renderBlock(*snap, out, kBlockSize);
+        REQUIRE(std::isfinite(out.getSample(0, 0)) && out.getSample(0, 0) == 0.0f);
+        REQUIRE(std::isfinite(out.getSample(1, 0)) && out.getSample(1, 0) == 0.0f);
+        REQUIRE(std::isfinite(out.getSample(0, 1)) && out.getSample(0, 1) == 0.0f);
+        REQUIRE(std::isfinite(out.getSample(1, 1)));
+        REQUIRE(std::abs(out.getSample(0, 2) - 0.5f) < 1e-5f);
+        REQUIRE(std::abs(out.getSample(1, 2) - 0.5f) < 1e-5f);
+
+        #undef REQUIRE
+    }
+
     std::cout << "TestRoutingAndGroups passed.\n";
     return 0;
 }

@@ -13,6 +13,7 @@
 #include "../../audio/native/devices/HalfTimeDevice.h"
 #include "../../audio/native/devices/ModulationSuiteDevice.h"
 #include "../../audio/native/devices/MultiCompDevice.h"
+#include "../../audio/native/devices/NoiseGateDevice.h"
 #include "../../audio/native/devices/MultiDelayDevice.h"
 #include "../../audio/native/devices/MultiReverbDevice.h"
 #include "../../audio/native/devices/MultiSamplerDevice.h"
@@ -33,6 +34,7 @@
 #include "HalfTimeUi.h"
 #include "ModulationSuiteUi.h"
 #include "MultiCompUi.h"
+#include "NoiseGateUi.h"
 #include "MultiDelayUi.h"
 #include "MultiReverbUi.h"
 #include "MultiSamplerUi.h"
@@ -183,6 +185,7 @@ std::unique_ptr<juce::Component> createNativeDevicePopOutComponent(std::shared_p
     if (auto d = std::dynamic_pointer_cast<TremoloAutoPanDevice>(device)) return std::make_unique<TremoloAutoPanPopOutView>(d);
     if (auto d = std::dynamic_pointer_cast<ModulationSuiteDevice>(device)) return std::make_unique<ModulationSuitePopOutView>(d);
     if (auto d = std::dynamic_pointer_cast<MultiCompDevice>(device)) return std::make_unique<MultiCompPopOutView>(d);
+    if (auto d = std::dynamic_pointer_cast<NoiseGateDevice>(device)) return std::make_unique<NoiseGatePopOutView>(d);
     if (auto d = std::dynamic_pointer_cast<OttMultibandDevice>(device)) return std::make_unique<OttMultibandPopOutView>(d);
     if (auto d = std::dynamic_pointer_cast<TruePeakLimiterDevice>(device)) return std::make_unique<TruePeakLimiterPopOutView>(d);
     if (auto d = std::dynamic_pointer_cast<DynamicEqDevice>(device)) return std::make_unique<DynamicEqPopOutView>(d);
@@ -209,6 +212,7 @@ std::unique_ptr<juce::Component> createNativeDeviceStripVisualizer(NativeDeviceB
     if (auto* d = dynamic_cast<TremoloAutoPanDevice*>(&device)) return std::make_unique<TremoloAutoPanStripViz>(*d);
     if (auto* d = dynamic_cast<ModulationSuiteDevice*>(&device)) return std::make_unique<ModulationSuiteStripViz>(*d);
     if (auto* d = dynamic_cast<MultiCompDevice*>(&device)) return std::make_unique<MultiCompStripViz>(*d);
+    if (auto* d = dynamic_cast<NoiseGateDevice*>(&device)) return std::make_unique<NoiseGateStripViz>(*d);
     if (auto* d = dynamic_cast<OttMultibandDevice*>(&device)) return std::make_unique<OttMultibandStripViz>(*d);
     if (auto* d = dynamic_cast<TruePeakLimiterDevice*>(&device)) return std::make_unique<TruePeakLimiterStripViz>(*d);
     if (auto* d = dynamic_cast<DynamicEqDevice*>(&device)) return std::make_unique<DynamicEqStripViz>(*d);

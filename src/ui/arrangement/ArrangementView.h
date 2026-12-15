@@ -132,6 +132,7 @@ public:
     std::function<void(const std::string& trackId)> onOpenDrumSequencerForTrack;
     std::function<void(const std::string& trackId)> onFreezeAndFlattenTrack;
     std::function<void(const std::string& clipId, const std::string& trackId)> onBounceMidiClipToAudio;
+    std::function<void(const std::string& trackId, double startBeat, double lengthBeats)> onBounceTrackOrGroupToAudio;
     std::function<void(const std::string& clipId)> onCleanAudioClip;
     std::function<void(const std::string& trackId)> onCleanTrackAudio;
 
@@ -249,6 +250,16 @@ private:
     std::vector<std::unique_ptr<ClipComponent>> clips_;
     std::vector<std::unique_ptr<juce::TextButton>> takeToggleButtons_;
     std::vector<std::string> visibleTrackOrder_;
+
+    // Clipped child layers so headers/clips never paint or intercept over ruler/headers
+    juce::Component headerClipLayer_;
+    juce::Component clipClipLayer_;
+
+    // Track drag-reorder / group-drop visual feedback
+    bool trackDropActive_ = false;
+    std::string trackDropTargetId_;
+    bool trackDropIntoGroup_ = false;
+    bool trackDropInsertAfter_ = false;
 
     const RecorderEngine* recorder_ = nullptr;
     std::function<double()> getRecordStartBeat_;

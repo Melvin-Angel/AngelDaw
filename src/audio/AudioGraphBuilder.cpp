@@ -709,11 +709,14 @@ void AudioGraphBuilder::renderBlock(AudioGraphSnapshot& snapshot,
             if (shouldMon) {
                 const int chL = node->audioInputChL.load(std::memory_order_relaxed);
                 const int chR = node->audioInputChR.load(std::memory_order_relaxed);
-                if (chL >= 0 && chL < liveInput->getNumChannels()) {
-                    node->buffer.addFrom(0, 0, *liveInput, chL, 0, n);
-                }
-                if (chR >= 0 && chR < liveInput->getNumChannels()) {
-                    node->buffer.addFrom(1, 0, *liveInput, chR, 0, n);
+                const int inN = std::min(n, liveInput->getNumSamples());
+                if (inN > 0) {
+                    if (chL >= 0 && chL < liveInput->getNumChannels()) {
+                        node->buffer.addFrom(0, 0, *liveInput, chL, 0, inN);
+                    }
+                    if (chR >= 0 && chR < liveInput->getNumChannels()) {
+                        node->buffer.addFrom(1, 0, *liveInput, chR, 0, inN);
+                    }
                 }
             }
         }
@@ -754,6 +757,7 @@ void AudioGraphBuilder::renderBlock(AudioGraphSnapshot& snapshot,
             const auto monMode = static_cast<MonitorMode>(node->monitorModeAtomic.load(std::memory_order_relaxed));
             const bool armed = node->recordArm.load(std::memory_order_relaxed);
             const bool shouldMonMidi = (monMode == MonitorMode::In) || (monMode == MonitorMode::Auto && armed);
+            node->liveMidiScratch.clear();
             if (shouldMonMidi) {
                 const auto* srcMidi = resolveTrackLiveMidi(*node);
                 const auto& inputMidi = srcMidi ? *srcMidi : node->emptyLiveMidi;
@@ -828,12 +832,22 @@ void AudioGraphBuilder::renderBlock(AudioGraphSnapshot& snapshot,
                                 }
                             }
                         }
-                        const auto monMode = static_cast<MonitorMode>(node.monitorModeAtomic.load(std::memory_order_relaxed));
-                        const bool armed = node.recordArm.load(std::memory_order_relaxed);
-                        const bool shouldMonMidi = (monMode == MonitorMode::In) || (monMode == MonitorMode::Auto && armed);
-                        const juce::MidiBuffer* srcMidi = shouldMonMidi ? resolveTrackLiveMidi(node) : nullptr;
-                        if (!anyEventHere && srcMidi) {
-                            for (const auto meta : *srcMidi) {
+                        const juce::MidiBuffer* procLiveMidi = node.liveMidiScratch.isEmpty() ? nullptr : &node.liveMidiScratch;
+                        const juce::MidiBuffer* padMidi = (liveMidiRouting && liveMidiRouting->padMidi &&
+                                                           liveMidiRouting->padTrackHash == node.trackIdHash &&
+                                                           !liveMidiRouting->padMidi->isEmpty())
+                                                              ? liveMidiRouting->padMidi
+                                                              : nullptr;
+                        if (!anyEventHere && procLiveMidi) {
+                            for (const auto meta : *procLiveMidi) {
+                                if (meta.samplePosition == s) {
+                                    anyEventHere = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!anyEventHere && padMidi) {
+                            for (const auto meta : *padMidi) {
                                 if (meta.samplePosition == s) {
                                     anyEventHere = true;
                                     break;
@@ -865,8 +879,9 @@ void AudioGraphBuilder::renderBlock(AudioGraphSnapshot& snapshot,
                                     node.fallbackSynth.noteOff(note.pitch);
                                 }
                             }
-                            if (srcMidi) {
-                                for (const auto meta : *srcMidi) {
+                            auto dispatchFallbackLive = [&](const juce::MidiBuffer* buf) {
+                                if (!buf) return;
+                                for (const auto meta : *buf) {
                                     if (meta.samplePosition == s) {
                                         const auto msg = meta.getMessage();
                                         if (msg.isNoteOn()) node.fallbackSynth.noteOnDetailed(msg.getNoteNumber(), msg.getFloatVelocity(), 0.0f, 0.0f);
@@ -875,7 +890,9 @@ void AudioGraphBuilder::renderBlock(AudioGraphSnapshot& snapshot,
                                         else if (msg.isPitchWheel()) node.fallbackSynth.setPitchBendNorm((static_cast<float>(msg.getPitchWheelValue()) - 8192.0f) / 8192.0f);
                                     }
                                 }
-                            }
+                            };
+                            dispatchFallbackLive(procLiveMidi);
+                            dispatchFallbackLive(padMidi);
                         }
                     }
                     if (cursor < n) {
@@ -935,6 +952,14 @@ void AudioGraphBuilder::renderBlock(AudioGraphSnapshot& snapshot,
 
             // 3. Built-in end-of-chain Utility
             node.utility.processBlock(node.buffer, n);
+
+            // 3b. Sanitize per-track output for NaN/Inf before sends, metering & bus summing
+            for (int ch = 0; ch < std::min(2, node.buffer.getNumChannels()); ++ch) {
+                float* ptr = node.buffer.getWritePointer(ch);
+                for (int i = 0; i < n; ++i) {
+                    if (!std::isfinite(ptr[i])) ptr[i] = 0.0f;
+                }
+            }
         } else {
             node.buffer.clear(0, n);
         }
@@ -1003,7 +1028,7 @@ void AudioGraphBuilder::renderBlock(AudioGraphSnapshot& snapshot,
         }
     }
 
-    // Copy Master to output with gentle -0.1 dB soft-clip safety limiter
+    // Copy Master to output with bit-exact linear summing, NaN/Inf sanitization, and +/-8.0f (+18 dBFS) emergency fuse
     output.clear(0, n);
     if (snapshot.masterBusIndex >= 0 && snapshot.masterBusIndex < static_cast<int>(snapshot.nodes.size())) {
         const auto& masterBuf = snapshot.nodes[static_cast<size_t>(snapshot.masterBusIndex)]->buffer;
@@ -1014,10 +1039,7 @@ void AudioGraphBuilder::renderBlock(AudioGraphSnapshot& snapshot,
             for (int i = 0; i < n; ++i) {
                 float s = src[i];
                 if (!std::isfinite(s)) s = 0.0f;
-                if (std::abs(s) > 0.98f) {
-                    s = 0.9885f * std::tanh(s / 0.9885f);
-                }
-                dst[i] = s;
+                dst[i] = std::clamp(s, -8.0f, 8.0f);
             }
         }
     }
@@ -1058,8 +1080,40 @@ void AudioGraphBuilder::renderTransportBlock(AudioGraphSnapshot& snapshot,
     snapshot.pendingLoopFlush = false;
 
     if (!playing) {
-        renderBlock(snapshot, output, numSamples, transport.getPlayheadSample(), false,
-                    liveMidi, liveInput, recording, liveMidiRouting, needFlush);
+        if (numSamples <= snapshot.maxBlockSize) {
+            renderBlock(snapshot, output, numSamples, transport.getPlayheadSample(), false,
+                        liveMidi, liveInput, recording, liveMidiRouting, needFlush);
+            return;
+        }
+        output.clear(0, numSamples);
+        int offset = 0;
+        int remaining = numSamples;
+        while (remaining > 0) {
+            const int chunk = std::min(remaining, snapshot.maxBlockSize);
+            const juce::AudioBuffer<float>* chunkInPtr = liveInput;
+            if (liveInput && liveInput->getNumChannels() > 0) {
+                const int inCh = std::min(liveInput->getNumChannels(), snapshot.chunkInBuffer.getNumChannels());
+                const int copyN = std::max(0, std::min(chunk, liveInput->getNumSamples() - offset));
+                snapshot.chunkInBuffer.clear(0, chunk);
+                if (copyN > 0) {
+                    for (int ch = 0; ch < inCh; ++ch) {
+                        snapshot.chunkInBuffer.copyFrom(ch, 0, *liveInput, ch, offset, copyN);
+                    }
+                }
+                chunkInPtr = &snapshot.chunkInBuffer;
+            }
+            juce::AudioBuffer<float> chunkOut(snapshot.chunkOutBuffer.getArrayOfWritePointers(), 2, chunk);
+            renderBlock(snapshot, chunkOut, chunk, transport.getPlayheadSample(), false,
+                        (offset == 0) ? liveMidi : nullptr, chunkInPtr, recording,
+                        (offset == 0) ? liveMidiRouting : nullptr, needFlush);
+            needFlush = false;
+            const int outCh = std::min(output.getNumChannels(), chunkOut.getNumChannels());
+            for (int ch = 0; ch < outCh; ++ch) {
+                output.copyFrom(ch, offset, chunkOut, ch, 0, chunk);
+            }
+            offset += chunk;
+            remaining -= chunk;
+        }
         return;
     }
 

@@ -321,7 +321,12 @@ TransportBar::TransportBar(ProjectModel& project, AudioEngine& audioEngine)
     addAndMakeVisible(playBtn_);
 
     stopBtn_.setTooltip("Stop and Return to Last Start");
-    stopBtn_.onClick = [this]() { audioEngine_.getTransport().stopAndReturnToLastStart(); };
+    stopBtn_.onClick = [this]() {
+        if (audioEngine_.getTransport().isRecording() || audioEngine_.getTransport().isCountingIn()) {
+            if (onRecordToggled) onRecordToggled(false);
+        }
+        audioEngine_.getTransport().stopAndReturnToLastStart();
+    };
     addAndMakeVisible(stopBtn_);
 
     recBtn_.setClickingTogglesState(true);

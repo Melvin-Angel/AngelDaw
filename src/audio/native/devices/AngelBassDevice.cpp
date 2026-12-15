@@ -120,6 +120,23 @@ juce::AudioProcessorValueTreeState::ParameterLayout AngelBassDevice::createParam
     layout.add(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{"bass_chorus", 1}, "Bass Chorus", pctRange, 0.0f));
 
+    // Vital/Serum-inspired Bass Mod LFO & FM Grit
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"fm_grit", 1}, "FM Grit", pctRange, 0.0f));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"mod_lfo_rate", 1}, "Mod LFO Rate",
+        juce::NormalisableRange<float>(0.05f, 16.0f, 0.01f, 0.4f), 2.0f));
+    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"mod_lfo_sync", 1}, "Mod LFO Sync", false));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"mod_lfo_depth", 1}, "Mod LFO Depth", pctRange, 0.0f));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{"mod_lfo_target", 1}, "Mod LFO Target",
+        juce::StringArray{"Cutoff", "FM / Grit", "Notch Sweep", "PWM / Morph", "Pitch Wobble"}, 0));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{"mod_lfo_shape", 1}, "Mod LFO Shape",
+        juce::StringArray{"Sine", "Triangle", "Saw Down", "Sample & Hold"}, 0));
+
     return layout;
 }
 
@@ -149,6 +166,7 @@ void AngelBassDevice::prepareNative(double sampleRate, int /*maxBlockSize*/) {
     xoverLpL_.prepare(sampleRate);
     xoverLpR_.prepare(sampleRate);
     reeseLfo_.prepare(sampleRate);
+    modLfo_.prepare(sampleRate);
     reeseNotchL_.prepare(sampleRate);
     reeseNotchR_.prepare(sampleRate);
 
@@ -181,6 +199,7 @@ void AngelBassDevice::resetNative() {
     mainFilterR_.reset();
     subShelfL_.reset();
     subShelfR_.reset();
+    modLfo_.reset(0.0f);
     xoverLpL_.reset();
     xoverLpR_.reset();
     reeseLfo_.reset(0.0f);
@@ -301,7 +320,7 @@ void AngelBassDevice::mutatePreset(uint32_t seed) {
 
 void AngelBassDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
                                            juce::MidiBuffer& midiMessages,
-                                           const MusicalContext& /*ctx*/) {
+                                           const MusicalContext& ctx) {
     juce::ScopedNoDenormals noDenormals;
 
     const int numSamples = buffer.getNumSamples();
@@ -365,6 +384,13 @@ void AngelBassDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
     const int filterModeIdx = std::clamp(static_cast<int>(getParamValue("filter_mode", 0.0f)), 0, 4);
     const float filterRes = std::clamp(getParamValue("filter_res", 0.16f), 0.0f, 0.90f);
     const float bassChorus01 = getParamValue("bass_chorus", 0.0f) * 0.01f;
+    const float fmGrit01 = getParamValue("fm_grit", 0.0f) * 0.01f;
+    const float modLfoRate = getParamValue("mod_lfo_rate", 2.0f);
+    const bool modLfoSync = getParamValue("mod_lfo_sync", 0.0f) >= 0.5f;
+    const float modLfoDepth = getParamValue("mod_lfo_depth", 0.0f) * 0.01f;
+    const int modLfoTarget = std::clamp(static_cast<int>(getParamValue("mod_lfo_target", 0.0f)), 0, 4);
+    const int modLfoShapeIdx = std::clamp(static_cast<int>(getParamValue("mod_lfo_shape", 0.0f)), 0, 3);
+    const auto modLfoShape = static_cast<SynthLfo::Shape>(modLfoShapeIdx);
 
     static constexpr WavetableId kOsc1Waves[3] = { WavetableId::PureSine, WavetableId::WarmTriangle, WavetableId::WarmSub };
     static constexpr WavetableId kOsc2Waves[5] = { WavetableId::AnalogSaw, WavetableId::PulseSquare, WavetableId::WarmTriangle, WavetableId::DarkOrgan, WavetableId::GrittyReese };
@@ -444,9 +470,25 @@ void AngelBassDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
         knockEnvLevel_ *= knockEnvCoeff;
         osc3EnvLevel_ *= osc3EnvCoeff;
 
+        float modLfoVal = 0.0f;
+        if (modLfoDepth > 0.001f) {
+            modLfoVal = modLfo_.process(modLfoShape, modLfoRate, modLfoSync, ctx.bpm);
+            if (modLfoShapeIdx == 2) modLfoVal = -modLfoVal;
+        }
+
+        const float pitchWobbleRatio = (modLfoTarget == 4 && modLfoDepth > 0.001f)
+            ? std::pow(2.0f, (modLfoVal * modLfoDepth * 2.0f) / 12.0f)
+            : 1.0f;
+        const float effFmGrit = std::clamp(
+            fmGrit01 + ((modLfoTarget == 1) ? modLfoVal * modLfoDepth * 0.65f : 0.0f),
+            0.0f, 1.0f);
+        const float effOsc2Pwm = std::clamp(
+            osc2Pwm01 + ((modLfoTarget == 3) ? modLfoVal * modLfoDepth * 0.65f : 0.0f),
+            0.0f, 1.0f);
+
         float sigL = 0.0f;
         float sigR = 0.0f;
-        const float baseFreq = currentFreqHz_ * bendRatio;
+        const float baseFreq = currentFreqHz_ * bendRatio * pitchWobbleRatio;
 
         if (flavor == Flavor::Bass808) {
             const float punchSemis = (12.0f + 24.0f * punch01) * pitchEnvLevel_;
@@ -489,16 +531,16 @@ void AngelBassDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
             const float subCore = bank.sample(osc1Wt, static_cast<float>(subPhase_), baseFreq, srF) * (osc1Level * 0.45f);
             const auto [rL, rR] = reeseOsc_.process(
                 osc4Wt, WavetableId::SuperSaw, 0.35f,
-                baseFreq * osc4PitchRatio, 5, 0.25f + 0.55f * width01, width01, 1.0f, 0.0f, 0.15f);
+                baseFreq * osc4PitchRatio, 5, 0.25f + 0.55f * width01, width01, 2.0f, effFmGrit * 0.65f, 0.15f);
             sigL = subCore + rL * (0.70f + 0.30f * osc4Level);
             sigR = subCore + rR * (0.70f + 0.30f * osc4Level);
         }
 
-        // Osc 2: Mid-Bass Character Oscillator with optional PWM
+        // Osc 2: Mid-Bass Character Oscillator with optional PWM & FM Grit
         if (osc2Level > 0.001f) {
             const float s2 = osc2_.process(
                 osc2Wt, baseFreq * osc2PitchRatio,
-                (osc2Pwm01 > 0.001f ? OscWarpMode::Pwm : OscWarpMode::None), osc2Pwm01) * osc2Level * 0.65f;
+                (effOsc2Pwm > 0.001f ? OscWarpMode::Pwm : OscWarpMode::None), effOsc2Pwm) * osc2Level * 0.65f;
             sigL += s2;
             sigR += s2;
         }
@@ -535,7 +577,7 @@ void AngelBassDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
         if (flavor != Flavor::Reese && osc4Level > 0.001f) {
             const auto [tL, tR] = reeseOsc_.process(
                 osc4Wt, WavetableId::SuperSaw, 0.25f,
-                baseFreq * osc4PitchRatio, 3, 0.18f + 0.45f * width01, width01, 1.0f, 0.0f, 0.10f);
+                baseFreq * osc4PitchRatio, 3, 0.18f + 0.45f * width01, width01, 2.0f, effFmGrit * 0.65f, 0.10f);
             sigL += tL * osc4Level * 0.50f;
             sigR += tR * osc4Level * 0.50f;
         }
@@ -579,8 +621,11 @@ void AngelBassDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
             sigR = shapeSample(sigR);
         }
 
-        // Tone filter with unlocked resonance, topologies (LP12, LP24, WarmLadder, Acid303, BP12) & Filter Env
-        const float effTone = std::clamp(toneHz * (1.0f + fEnv * (0.4f + 2.8f * fltEnvAmt01)), 60.0f, 16000.0f);
+        // Tone filter with unlocked resonance, topologies (LP12, LP24, WarmLadder, Acid303, BP12) & Filter Env + Mod LFO
+        const float lfoCutoffRatio = (modLfoTarget == 0 && modLfoDepth > 0.001f)
+            ? std::pow(2.0f, modLfoVal * modLfoDepth * 2.5f)
+            : 1.0f;
+        const float effTone = std::clamp(toneHz * (1.0f + fEnv * (0.4f + 2.8f * fltEnvAmt01)) * lfoCutoffRatio, 60.0f, 16000.0f);
         static constexpr SynthZdfFilter::Mode kBassFltModes[5] = {
             SynthZdfFilter::Mode::LP12,
             SynthZdfFilter::Mode::LP24,
@@ -599,21 +644,25 @@ void AngelBassDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
         }
 
         // Mono-Safe Sub Crossover (< 120 Hz strictly mono) + Reese Motion + >120 Hz Bass Chorus
-        const bool needStereoSplit = (flavor == Flavor::Reese || osc4Level > 0.001f || bassChorus01 > 0.001f || reeseMotion01 > 0.01f);
+        const bool modNotchActive = (modLfoTarget == 2 && modLfoDepth > 0.001f);
+        const bool needStereoSplit = (flavor == Flavor::Reese || osc4Level > 0.001f || bassChorus01 > 0.001f || reeseMotion01 > 0.01f || modNotchActive);
         if (needStereoSplit) {
             const float lowL = xoverLpL_.process(sigL, SynthZdfFilter::Mode::LP12, 120.0f, 0.0f, 0.0f);
             const float lowR = xoverLpR_.process(sigR, SynthZdfFilter::Mode::LP12, 120.0f, 0.0f, 0.0f);
             float highL = sigL - lowL;
             float highR = sigR - lowR;
 
-            if (reeseMotion01 > 0.01f) {
-                const float lfo = reeseLfo_.process(SynthLfo::Shape::Sine, 0.22f + reeseMotion01 * 0.85f, false, 120.0);
-                const float notchHz = 850.0f * std::pow(2.0f, lfo * (0.8f + 1.4f * reeseMotion01));
-                const float res = 0.25f + 0.55f * reeseMotion01;
+            const float effNotchAmt = std::max(reeseMotion01, modNotchActive ? modLfoDepth : 0.0f);
+            if (effNotchAmt > 0.01f) {
+                const float lfo = modNotchActive
+                    ? modLfoVal
+                    : reeseLfo_.process(SynthLfo::Shape::Sine, 0.22f + reeseMotion01 * 0.85f, false, 120.0);
+                const float notchHz = 850.0f * std::pow(2.0f, lfo * (0.8f + 1.6f * effNotchAmt));
+                const float res = 0.25f + 0.55f * effNotchAmt;
                 const float nL = reeseNotchL_.process(highL, SynthZdfFilter::Mode::Notch12, notchHz, res, 0.0f);
                 const float nR = reeseNotchR_.process(highR, SynthZdfFilter::Mode::Notch12, notchHz * 1.12f, res, 0.0f);
-                highL = highL + reeseMotion01 * (nL - highL);
-                highR = highR + reeseMotion01 * (nR - highR);
+                highL = highL + effNotchAmt * (nL - highL);
+                highR = highR + effNotchAmt * (nR - highR);
             }
 
             if (bassChorus01 > 0.001f && chorusSize > 4) {

@@ -580,13 +580,73 @@ void TrackHeaderComponent::mouseMove(const juce::MouseEvent& e) {
 
 bool TrackHeaderComponent::isInterestedInDragSource(const SourceDetails& dragSourceDetails) {
     const auto desc = dragSourceDetails.description.toString();
+    if (desc.startsWith("track:")) {
+        return track_.type != TrackType::Return && track_.type != TrackType::Master;
+    }
     return desc.startsWith("fxslot:") || desc.startsWith("rack:") || desc.startsWith("plugin:");
+}
+
+void TrackHeaderComponent::itemDragEnter(const SourceDetails& dragSourceDetails) {
+    const auto desc = dragSourceDetails.description.toString();
+    if (desc.startsWith("track:")) {
+        itemDragMove(dragSourceDetails);
+        return;
+    }
+    dragHover_ = true;
+    repaint();
+}
+
+void TrackHeaderComponent::itemDragMove(const SourceDetails& dragSourceDetails) {
+    const auto desc = dragSourceDetails.description.toString();
+    if (!desc.startsWith("track:")) return;
+    const auto draggedId = desc.fromFirstOccurrenceOf("track:", false, false).toStdString();
+    if (draggedId.empty() || draggedId == track_.id) return;
+
+    const int h = std::max(1, getHeight());
+    const int y = dragSourceDetails.localPosition.y;
+    bool dropIntoGroup = false;
+    bool insertAfter = false;
+    if (track_.type == TrackType::Group && y >= h / 4 && y <= (h * 3) / 4) {
+        dropIntoGroup = true;
+    } else {
+        insertAfter = (y >= h / 2);
+    }
+    if (onTrackDragHover) {
+        onTrackDragHover(draggedId, track_.id, dropIntoGroup, insertAfter);
+    }
+}
+
+void TrackHeaderComponent::itemDragExit(const SourceDetails& dragSourceDetails) {
+    if (dragSourceDetails.description.toString().startsWith("track:")) {
+        if (onTrackDragExit) onTrackDragExit();
+        return;
+    }
+    dragHover_ = false;
+    repaint();
 }
 
 void TrackHeaderComponent::itemDropped(const SourceDetails& dragSourceDetails) {
     dragHover_ = false;
     repaint();
     const auto desc = dragSourceDetails.description.toString();
+    if (desc.startsWith("track:")) {
+        if (onTrackDragExit) onTrackDragExit();
+        const auto draggedId = desc.fromFirstOccurrenceOf("track:", false, false).toStdString();
+        if (draggedId.empty() || draggedId == track_.id) return;
+        const int h = std::max(1, getHeight());
+        const int y = dragSourceDetails.localPosition.y;
+        bool dropIntoGroup = false;
+        bool insertAfter = false;
+        if (track_.type == TrackType::Group && y >= h / 4 && y <= (h * 3) / 4) {
+            dropIntoGroup = true;
+        } else {
+            insertAfter = (y >= h / 2);
+        }
+        if (onTrackDropped) {
+            onTrackDropped(draggedId, track_.id, dropIntoGroup, insertAfter);
+        }
+        return;
+    }
     if (desc.startsWith("plugin:")) {
         const auto pluginId = desc.fromFirstOccurrenceOf("plugin:", false, false).toStdString();
         if (onBrowserPluginDropped && !pluginId.empty()) {
@@ -632,6 +692,11 @@ void TrackHeaderComponent::mouseDown(const juce::MouseEvent& e) {
         }
         if (track_.type == TrackType::Audio || track_.type == TrackType::Midi) {
             menu.addItem(14, "Freeze & Flatten Track to Audio");
+        }
+        if (track_.type == TrackType::Audio || track_.type == TrackType::Midi || track_.type == TrackType::Group) {
+            menu.addItem(19, track_.type == TrackType::Group
+                                 ? "Bounce Group to New Audio Track (with FX)"
+                                 : "Bounce Track to New Audio Track (with FX)");
         }
         if (track_.type == TrackType::Audio) {
             menu.addItem(18, "Clean Track Audio (Hum + Denoise)...");
@@ -698,6 +763,7 @@ void TrackHeaderComponent::mouseDown(const juce::MouseEvent& e) {
                     case 12: if (safeThis->onRequestCopyFxChain) safeThis->onRequestCopyFxChain(trackIdCopy); break;
                     case 13: if (safeThis->onRequestPasteFxChain) safeThis->onRequestPasteFxChain(trackIdCopy); break;
                     case 14: if (safeThis->onRequestFreezeAndFlatten) safeThis->onRequestFreezeAndFlatten(trackIdCopy); break;
+                    case 19: if (safeThis->onRequestBounceToNewTrack) safeThis->onRequestBounceToNewTrack(trackIdCopy); break;
                     case 15: if (safeThis->onTrackHeightChanged) safeThis->onTrackHeightChanged(trackIdCopy, 76, false, true); break;
                     case 16: if (safeThis->onRequestToggleDrumRack) safeThis->onRequestToggleDrumRack(trackIdCopy); break;
                     case 17: if (safeThis->onRequestAddDrumRackTrack) safeThis->onRequestAddDrumRackTrack(); break;
@@ -713,6 +779,8 @@ void TrackHeaderComponent::mouseDown(const juce::MouseEvent& e) {
     }
 
     resizingHeight_ = false;
+    draggingReorder_ = false;
+    dragStartLocalPos_ = e.getPosition();
     if (e.y >= getHeight() - 5) {
         resizingHeight_ = true;
         resizeStartScreenY_ = e.getScreenY();
@@ -725,6 +793,14 @@ void TrackHeaderComponent::mouseDrag(const juce::MouseEvent& e) {
     if (resizingHeight_ && onTrackHeightChanged) {
         const int newH = std::clamp(resizeStartHeight_ + (e.getScreenY() - resizeStartScreenY_), 36, 140);
         onTrackHeightChanged(track_.id, newH, e.mods.isAltDown(), false);
+        return;
+    }
+    if (!draggingReorder_ && track_.type != TrackType::Return && track_.type != TrackType::Master
+        && e.getDistanceFromDragStart() > 5) {
+        if (auto* container = juce::DragAndDropContainer::findParentDragContainerFor(this)) {
+            draggingReorder_ = true;
+            container->startDragging("track:" + juce::String(track_.id), this);
+        }
     }
 }
 
@@ -734,6 +810,7 @@ void TrackHeaderComponent::mouseUp(const juce::MouseEvent& e) {
         onTrackHeightChanged(track_.id, newH, e.mods.isAltDown(), true);
     }
     resizingHeight_ = false;
+    draggingReorder_ = false;
 }
 
 } // namespace angeldaw

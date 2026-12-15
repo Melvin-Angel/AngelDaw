@@ -19,6 +19,11 @@ ArrangementView::ArrangementView(ProjectModel& project, AudioEngine& audioEngine
         selectedTrackId_ = project_.tracks.front().id;
         selectedTrackIds_.push_back(selectedTrackId_);
     }
+    headerClipLayer_.setInterceptsMouseClicks(false, true);
+    clipClipLayer_.setInterceptsMouseClicks(false, true);
+    addAndMakeVisible(clipClipLayer_);
+    addAndMakeVisible(headerClipLayer_);
+
     vScrollBar_.addListener(this);
     hScrollBar_.addListener(this);
     addAndMakeVisible(vScrollBar_);
@@ -451,11 +456,80 @@ void ArrangementView::rebuildFromProject() {
         hdr->onRequestFreezeAndFlatten = [safeThis](const std::string& tid) {
             if (safeThis && safeThis->onFreezeAndFlattenTrack) safeThis->onFreezeAndFlattenTrack(tid);
         };
+        hdr->onRequestBounceToNewTrack = [safeThis](const std::string& tid) {
+            if (!safeThis || !safeThis->onBounceTrackOrGroupToAudio) return;
+            double startB = 0.0;
+            double lenB = 16.0;
+            if (safeThis->hasTimeSelection_ && safeThis->timeSelEndBeat_ > safeThis->timeSelStartBeat_ + 0.01) {
+                startB = std::max(0.0, safeThis->timeSelStartBeat_);
+                lenB = std::max(0.25, safeThis->timeSelEndBeat_ - safeThis->timeSelStartBeat_);
+            } else {
+                double minS = 1e9;
+                double maxE = 0.0;
+                auto isDescendant = [&](const std::string& cid) -> bool {
+                    std::string cur = cid;
+                    int guard = 0;
+                    while (!cur.empty() && guard++ < 16) {
+                        const auto* tr = safeThis->project_.findTrackById(cur);
+                        if (!tr) break;
+                        if (tr->parentGroupId == tid) return true;
+                        cur = tr->parentGroupId;
+                    }
+                    return false;
+                };
+                for (const auto& tr : safeThis->project_.tracks) {
+                    if (tr.id != tid && !isDescendant(tr.id)) continue;
+                    for (const auto& c : tr.audioClips) {
+                        minS = std::min(minS, c.startBeat);
+                        maxE = std::max(maxE, c.startBeat + c.lengthBeats);
+                    }
+                    for (const auto& c : tr.midiClips) {
+                        minS = std::min(minS, c.startBeat);
+                        maxE = std::max(maxE, c.startBeat + c.lengthBeats);
+                    }
+                }
+                if (maxE > minS + 0.05) {
+                    startB = std::max(0.0, minS);
+                    lenB = std::max(0.25, maxE - startB);
+                }
+            }
+            safeThis->onBounceTrackOrGroupToAudio(tid, startB, lenB);
+        };
         hdr->onRequestCleanTrackAudio = [safeThis](const std::string& tid) {
             if (safeThis && safeThis->onCleanTrackAudio) safeThis->onCleanTrackAudio(tid);
         };
 
-        addAndMakeVisible(*hdr);
+        hdr->onTrackDragHover = [safeThis](const std::string& /*draggedId*/, const std::string& targetId, bool dropIntoGroup, bool insertAfter) {
+            if (!safeThis) return;
+            safeThis->trackDropActive_ = true;
+            safeThis->trackDropTargetId_ = targetId;
+            safeThis->trackDropIntoGroup_ = dropIntoGroup;
+            safeThis->trackDropInsertAfter_ = insertAfter;
+            safeThis->repaint();
+        };
+
+        hdr->onTrackDragExit = [safeThis]() {
+            if (!safeThis) return;
+            safeThis->trackDropActive_ = false;
+            safeThis->trackDropTargetId_.clear();
+            safeThis->repaint();
+        };
+
+        hdr->onTrackDropped = [safeThis](const std::string& draggedId, const std::string& targetId, bool dropIntoGroup, bool insertAfter) {
+            if (!safeThis) return;
+            safeThis->trackDropActive_ = false;
+            safeThis->trackDropTargetId_.clear();
+            if (safeThis->onBeforeProjectEdit) safeThis->onBeforeProjectEdit("Reorder Track");
+            if (safeThis->project_.moveTrack(draggedId, targetId, dropIntoGroup, insertAfter)) {
+                if (safeThis->onAfterProjectEdit) safeThis->onAfterProjectEdit("Reorder Track");
+                safeThis->audioEngine_.rebuildGraph(safeThis->project_);
+                safeThis->scheduleRebuild();
+                if (safeThis->onProjectMutated) safeThis->onProjectMutated();
+            }
+            safeThis->repaint();
+        };
+
+        headerClipLayer_.addAndMakeVisible(*hdr);
         headers_.push_back(std::move(hdr));
 
         if (!t.takeLanes.empty()) {
@@ -471,7 +545,7 @@ void ArrangementView::rebuildFromProject() {
                     safeThis->scheduleRebuild();
                 }
             };
-            addAndMakeVisible(*toggleBtn);
+            headerClipLayer_.addAndMakeVisible(*toggleBtn);
             takeToggleButtons_.push_back(std::move(toggleBtn));
         }
 
@@ -480,7 +554,32 @@ void ArrangementView::rebuildFromProject() {
                 if (safeThis) safeThis->selectClip(cid, tid, sh, ct);
             };
             cc.onBodyClickedForPlayhead = [safeThis](int parentX, bool altDown) {
-                if (safeThis) safeThis->jumpPlayheadToArrangementX(parentX, altDown);
+                if (safeThis) safeThis->jumpPlayheadToArrangementX(parentX + kHeaderWidth, altDown);
+            };
+            cc.onBodyShiftDragStart = [safeThis](int parentX) {
+                if (!safeThis) return;
+                const double b = safeThis->snapBeatValue(safeThis->xToBeat(parentX + kHeaderWidth));
+                safeThis->draggingTimeSel_ = true;
+                safeThis->hasTimeSelection_ = true;
+                safeThis->timeSelAnchorBeat_ = b;
+                safeThis->timeSelStartBeat_ = b;
+                safeThis->timeSelEndBeat_ = b;
+                safeThis->repaint();
+            };
+            cc.onBodyShiftDragUpdate = [safeThis](int parentX) {
+                if (!safeThis || !safeThis->draggingTimeSel_) return;
+                const double cur = safeThis->snapBeatValue(safeThis->xToBeat(parentX + kHeaderWidth));
+                safeThis->timeSelStartBeat_ = std::min(safeThis->timeSelAnchorBeat_, cur);
+                safeThis->timeSelEndBeat_ = std::max(safeThis->timeSelAnchorBeat_, cur);
+                safeThis->repaint();
+            };
+            cc.onBodyShiftDragEnd = [safeThis]() {
+                if (!safeThis) return;
+                safeThis->draggingTimeSel_ = false;
+                if (safeThis->timeSelEndBeat_ <= safeThis->timeSelStartBeat_ + 0.01) {
+                    safeThis->hasTimeSelection_ = false;
+                }
+                safeThis->repaint();
             };
             cc.onDoubleClickClip = [safeThis](const std::string& cid, const std::string& tid, bool midi) {
                 if (safeThis && safeThis->onClipDoubleClicked) {
@@ -488,7 +587,7 @@ void ArrangementView::rebuildFromProject() {
                 }
             };
             cc.onMoveClip = [safeThis](const std::string& cid, double dBeats, int parentY, bool commit) {
-                if (safeThis) safeThis->moveClipToTrackAndBeat(cid, dBeats, parentY, commit);
+                if (safeThis) safeThis->moveClipToTrackAndBeat(cid, dBeats, parentY + kMinimapHeight + kRulerHeight, commit);
             };
             cc.onResizeOrStretchClip = [safeThis](const std::string& cid, double dBeats, bool stretchMode, bool commit) {
                 if (safeThis) safeThis->resizeOrStretchClip(cid, dBeats, stretchMode, commit);
@@ -606,7 +705,7 @@ void ArrangementView::rebuildFromProject() {
                 std::vector<MidiNote>{}, std::move(previewBuf), ac.offsetBeats, contentLen);
             wireClipCallbacks(*cc);
             cc->setInterceptsMouseClicks(!automationMode_, !automationMode_);
-            addAndMakeVisible(*cc);
+            clipClipLayer_.addAndMakeVisible(*cc);
             clips_.push_back(std::move(cc));
         }
 
@@ -619,7 +718,7 @@ void ArrangementView::rebuildFromProject() {
                 mc.muted, false, 0.0, 0.0, false, mc.notes, nullptr, mc.offsetBeats, contentLen);
             wireClipCallbacks(*cc);
             cc->setInterceptsMouseClicks(!automationMode_, !automationMode_);
-            addAndMakeVisible(*cc);
+            clipClipLayer_.addAndMakeVisible(*cc);
             clips_.push_back(std::move(cc));
         }
     };
@@ -753,8 +852,13 @@ void ArrangementView::insertEmptyMidiClipAt(const std::string& trackId, double s
     mc.id = ProjectModel::generateId("mclip");
     mc.sourceId = "src_" + mc.id;
     mc.name = t->name + " Clip";
-    mc.startBeat = std::max(0.0, std::floor(startBeat / snapBeats_) * snapBeats_);
-    mc.lengthBeats = 16.0; // 4 bars
+    if (hasTimeSelection_ && timeSelEndBeat_ > timeSelStartBeat_ + 0.01) {
+        mc.startBeat = std::max(0.0, timeSelStartBeat_);
+        mc.lengthBeats = std::max(0.25, timeSelEndBeat_ - timeSelStartBeat_);
+    } else {
+        mc.startBeat = std::max(0.0, std::floor(startBeat / snapBeats_) * snapBeats_);
+        mc.lengthBeats = 16.0; // 4 bars
+    }
     mc.scaleAdherenceEnabled = t->scaleAwarenessEnabled;
     mc.sourceKey = project_.projectKey;
     mc.colorHex = t->colorHex;
@@ -2251,13 +2355,15 @@ void ArrangementView::resized() {
 
     vScrollBar_.setBounds(getWidth() - kScrollBarSize, topOffset, kScrollBarSize, contentH);
     hScrollBar_.setBounds(kHeaderWidth, getHeight() - kScrollBarSize, contentW, kScrollBarSize);
+    headerClipLayer_.setBounds(0, topOffset, kHeaderWidth, contentH);
+    clipClipLayer_.setBounds(kHeaderWidth, topOffset, contentW, contentH);
 
     for (size_t i = 0; i < headers_.size(); ++i) {
         const int baseH = getBaseTrackHeightPx(i);
         const int y = getTrackTopY(i);
         const bool vis = (y + baseH > topOffset) && (y < getHeight() - kScrollBarSize);
         headers_[i]->setVisible(vis);
-        headers_[i]->setBounds(0, y, kHeaderWidth, baseH);
+        headers_[i]->setBounds(0, y - topOffset, kHeaderWidth, baseH);
     }
 
     // Match each ClipComponent by clipId so cross-track drags stay aligned cleanly
@@ -2276,7 +2382,7 @@ void ArrangementView::resized() {
         for (auto& btn : takeToggleButtons_) {
             if (btn->getComponentID().toStdString() == t->id) {
                 btn->setVisible(rowVis);
-                btn->setBounds(kHeaderWidth - 46, rowTop + baseH - 17, 42, 15);
+                btn->setBounds(kHeaderWidth - 46, (rowTop - topOffset) + baseH - 17, 42, 15);
                 break;
             }
         }
@@ -2287,7 +2393,7 @@ void ArrangementView::resized() {
             const int x = beatToX(ac.startBeat);
             const int w = std::max(16, static_cast<int>(std::round(ac.lengthBeats * pixelsPerBeat_)));
             it->second->setVisible(rowVis && (x + w > kHeaderWidth) && (x < getWidth() - kScrollBarSize));
-            it->second->setBounds(x, y, w, h);
+            it->second->setBounds(x - kHeaderWidth, y - topOffset, w, h);
         }
         for (const auto& mc : t->midiClips) {
             auto it = clipMap.find(mc.id);
@@ -2295,7 +2401,7 @@ void ArrangementView::resized() {
             const int x = beatToX(mc.startBeat);
             const int w = std::max(16, static_cast<int>(std::round(mc.lengthBeats * pixelsPerBeat_)));
             it->second->setVisible(rowVis && (x + w > kHeaderWidth) && (x < getWidth() - kScrollBarSize));
-            it->second->setBounds(x, y, w, h);
+            it->second->setBounds(x - kHeaderWidth, y - topOffset, w, h);
         }
     }
     updateScrollBars();
@@ -2325,6 +2431,32 @@ void ArrangementView::paintOverChildren(juce::Graphics& g) {
             const float midY = 0.5f * (y1 + y2);
             g.drawLine(static_cast<float>(sx - 4), midY - 4.0f, static_cast<float>(sx + 4), midY + 4.0f, 1.25f);
             g.drawLine(static_cast<float>(sx - 4), midY + 4.0f, static_cast<float>(sx + 4), midY - 4.0f, 1.25f);
+        }
+    }
+
+    // Track drag-reorder insertion indicator / group nest highlight
+    if (trackDropActive_ && !trackDropTargetId_.empty()) {
+        for (size_t i = 0; i < visibleTrackOrder_.size(); ++i) {
+            if (visibleTrackOrder_[i] != trackDropTargetId_) continue;
+            const int rowTop = getTrackTopY(i);
+            const int baseH = getBaseTrackHeightPx(i);
+            if (trackDropIntoGroup_) {
+                const int y1 = std::max(topOffset, rowTop);
+                const int y2 = std::min(getHeight() - kScrollBarSize, rowTop + baseH);
+                if (y2 > y1) {
+                    g.setColour(Palette::accentTeal.withAlpha(0.18f));
+                    g.fillRect(0, y1, kHeaderWidth, y2 - y1);
+                    g.setColour(Palette::accentTeal);
+                    g.drawRect(1, y1 + 1, kHeaderWidth - 2, y2 - y1 - 2, 2);
+                }
+            } else {
+                const int lineY = std::clamp(trackDropInsertAfter_ ? (rowTop + baseH) : rowTop,
+                                             topOffset, getHeight() - kScrollBarSize);
+                g.setColour(Palette::accentTeal);
+                g.fillRect(0, lineY - 1, rightEdge, 3);
+                g.fillEllipse(2.0f, static_cast<float>(lineY) - 4.0f, 8.0f, 8.0f);
+            }
+            break;
         }
     }
 }
@@ -2785,10 +2917,12 @@ void ArrangementView::mouseDown(const juce::MouseEvent& e) {
 
         if (!hitLocatorId.empty()) {
             draggingLocatorId_ = hitLocatorId;
-            for (const auto& loc : project_.locators) {
-                if (loc.id == hitLocatorId) {
-                    audioEngine_.getTransport().setPlayheadBeats(loc.beat);
-                    break;
+            if (!audioEngine_.getTransport().isRecording()) {
+                for (const auto& loc : project_.locators) {
+                    if (loc.id == hitLocatorId) {
+                        audioEngine_.getTransport().setPlayheadBeats(loc.beat);
+                        break;
+                    }
                 }
             }
             repaint();
@@ -3084,6 +3218,11 @@ void ArrangementView::mouseDown(const juce::MouseEvent& e) {
             }
             if (rowTrack && rowTrack->type != TrackType::Master) {
                 menu.addSeparator();
+                if (rowTrack->type == TrackType::Audio || rowTrack->type == TrackType::Midi || rowTrack->type == TrackType::Group) {
+                    menu.addItem(13, rowTrack->type == TrackType::Group
+                                         ? "Bounce Group to New Audio Track (with FX)"
+                                         : "Bounce Track to New Audio Track (with FX)");
+                }
                 menu.addItem(10, "Duplicate Track (Ctrl+D)");
                 menu.addItem(11, rowTrack->type == TrackType::Group ? "Ungroup (Ctrl+G)" : "Group Selected (Ctrl+G)");
                 menu.addItem(12, rowTrack->type == TrackType::Group ? "Delete Group & Child Tracks" : "Delete Track");
@@ -3134,6 +3273,39 @@ void ArrangementView::mouseDown(const juce::MouseEvent& e) {
                             break;
                         case 11: safeThis->toggleGroupOrUngroupSelection(); break;
                         case 12: safeThis->deleteTrackById(rowTrackId); break;
+                        case 13:
+                            if (safeThis->onBounceTrackOrGroupToAudio) {
+                                double startB = 0.0;
+                                double lenB = 16.0;
+                                if (safeThis->hasTimeSelection_ && safeThis->timeSelEndBeat_ > safeThis->timeSelStartBeat_ + 0.01) {
+                                    startB = std::max(0.0, safeThis->timeSelStartBeat_);
+                                    lenB = std::max(0.25, safeThis->timeSelEndBeat_ - safeThis->timeSelStartBeat_);
+                                } else {
+                                    double minS = 1e9, maxE = 0.0;
+                                    auto isDesc = [&](const std::string& cid) -> bool {
+                                        std::string cur = cid;
+                                        int guard = 0;
+                                        while (!cur.empty() && guard++ < 16) {
+                                            const auto* tr = safeThis->project_.findTrackById(cur);
+                                            if (!tr) break;
+                                            if (tr->parentGroupId == rowTrackId) return true;
+                                            cur = tr->parentGroupId;
+                                        }
+                                        return false;
+                                    };
+                                    for (const auto& tr : safeThis->project_.tracks) {
+                                        if (tr.id != rowTrackId && !isDesc(tr.id)) continue;
+                                        for (const auto& c : tr.audioClips) { minS = std::min(minS, c.startBeat); maxE = std::max(maxE, c.startBeat + c.lengthBeats); }
+                                        for (const auto& c : tr.midiClips) { minS = std::min(minS, c.startBeat); maxE = std::max(maxE, c.startBeat + c.lengthBeats); }
+                                    }
+                                    if (maxE > minS + 0.05) {
+                                        startB = std::max(0.0, minS);
+                                        lenB = std::max(0.25, maxE - startB);
+                                    }
+                                }
+                                safeThis->onBounceTrackOrGroupToAudio(rowTrackId, startB, lenB);
+                            }
+                            break;
                         default:
                             if (res >= 500) {
                                 safeThis->promoteTakeLane(rowTrackId, static_cast<size_t>(res - 500));

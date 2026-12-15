@@ -126,7 +126,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout AngelSynthDevice::createPara
         juce::ParameterID{"lfo_depth", 1}, "LFO Depth", pctRange, 10.0f));
     layout.add(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{"lfo_target", 1}, "LFO Target",
-        juce::StringArray{"Pitch", "Filter", "Pan", "Morph", "Tremolo"}, 0));
+        juce::StringArray{"Pitch", "Filter", "Pan", "Morph", "Tremolo", "Warp", "FM Depth", "Resonance"}, 0));
+    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"lfo_sync", 1}, "LFO Sync", false));
     layout.add(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{"lfo_shape", 1}, "LFO Shape",
         juce::StringArray{"Sine", "Triangle", "Saw Down", "Sample & Hold"}, 0));
@@ -208,7 +210,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout AngelSynthDevice::createPara
         juce::ParameterID{"lfo2_depth", 1}, "LFO 2 Depth", pctRange, 0.0f));
     layout.add(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{"lfo2_target", 1}, "LFO 2 Target",
-        juce::StringArray{"Pitch", "Filter", "Pan", "Morph", "Tremolo"}, 1));
+        juce::StringArray{"Pitch", "Filter", "Pan", "Morph", "Tremolo", "Warp", "FM Depth", "Resonance"}, 1));
+    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"lfo2_sync", 1}, "LFO 2 Sync", false));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"env_to_warp", 1}, "Env -> Warp",
+        juce::NormalisableRange<float>(-100.0f, 100.0f, 0.5f), 0.0f));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"filter_drive", 1}, "Filter Drive",
+        juce::NormalisableRange<float>(0.0f, 24.0f, 0.1f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel("dB")));
     layout.add(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{"lfo2_shape", 1}, "LFO 2 Shape",
         juce::StringArray{"Sine", "Triangle", "Saw Down", "Sample & Hold"}, 0));
@@ -520,7 +531,7 @@ void AngelSynthDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
 
     const float lfoRate = getParamValue("lfo_rate", 1.8f);
     const float baseLfoDepth = getParamValue("lfo_depth", 10.0f) * 0.01f;
-    const int lfoTarget = std::clamp(static_cast<int>(getParamValue("lfo_target", 0.0f)), 0, 4);
+    const int lfoTarget = std::clamp(static_cast<int>(getParamValue("lfo_target", 0.0f)), 0, 7);
     const int lfoShapeIdx = std::clamp(static_cast<int>(getParamValue("lfo_shape", 0.0f)), 0, 3);
     const auto lfoShape = static_cast<SynthLfo::Shape>(lfoShapeIdx);
 
@@ -564,9 +575,13 @@ void AngelSynthDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
 
     const float lfo2Rate = getParamValue("lfo2_rate", 0.45f);
     const float lfo2Depth = getParamValue("lfo2_depth", 0.0f) * 0.01f;
-    const int lfo2Target = std::clamp(static_cast<int>(getParamValue("lfo2_target", 1.0f)), 0, 4);
+    const int lfo2Target = std::clamp(static_cast<int>(getParamValue("lfo2_target", 1.0f)), 0, 7);
     const int lfo2ShapeIdx = std::clamp(static_cast<int>(getParamValue("lfo2_shape", 0.0f)), 0, 3);
     const auto lfo2Shape = static_cast<SynthLfo::Shape>(lfo2ShapeIdx);
+    const bool lfoSync = getParamValue("lfo_sync", 0.0f) >= 0.5f;
+    const bool lfo2Sync = getParamValue("lfo2_sync", 0.0f) >= 0.5f;
+    const float envToWarp = getParamValue("env_to_warp", 0.0f) * 0.01f;
+    const float filterDriveGain = std::pow(10.0f, std::clamp(getParamValue("filter_drive", 0.0f), 0.0f, 24.0f) / 20.0f);
 
     // Smooth macros for block
     const float mBright = (pBrightness_->getNext() - 50.0f) / 50.0f;
@@ -655,12 +670,12 @@ void AngelSynthDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
                 v.osc3EnvLevel *= osc3DecayCoeff;
             }
 
-            float lfoVal = v.lfo.process(lfoShape, lfoRate, false, ctx.bpm);
+            float lfoVal = v.lfo.process(lfoShape, lfoRate, lfoSync, ctx.bpm);
             if (lfoShapeIdx == 2) lfoVal = -lfoVal; // Saw Down (Rhythmic Pump)
 
             float lfo2Val = 0.0f;
             if (lfo2Depth > 0.001f) {
-                lfo2Val = v.lfo2.process(lfo2Shape, lfo2Rate, false, ctx.bpm);
+                lfo2Val = v.lfo2.process(lfo2Shape, lfo2Rate, lfo2Sync, ctx.bpm);
                 if (lfo2ShapeIdx == 2) lfo2Val = -lfo2Val;
             }
 
@@ -676,15 +691,25 @@ void AngelSynthDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
             }
 
             float voiceMorph = effMorph;
-            float voiceWarp = effWarpAmt;
+            float voiceWarp = std::clamp(effWarpAmt + envToWarp * fEnv * 0.85f, 0.0f, 1.0f);
+            float voiceFmDepth = effFmDepth * v.fmEnvLevel;
             if (lfoTarget == 3 && effLfo > 0.001f) {
                 voiceMorph = std::clamp(voiceMorph + lfoVal * effLfo * 0.50f, 0.0f, 1.0f);
             }
             if (lfo2Target == 3 && lfo2Depth > 0.001f) {
                 voiceMorph = std::clamp(voiceMorph + lfo2Val * lfo2Depth * 0.45f, 0.0f, 1.0f);
-                if (osc1WarpMode != OscWarpMode::None) {
-                    voiceWarp = std::clamp(voiceWarp + lfo2Val * lfo2Depth * 0.40f, 0.0f, 1.0f);
-                }
+            }
+            if (lfoTarget == 5 && effLfo > 0.001f) {
+                voiceWarp = std::clamp(voiceWarp + lfoVal * effLfo * 0.65f, 0.0f, 1.0f);
+            }
+            if (lfo2Target == 5 && lfo2Depth > 0.001f) {
+                voiceWarp = std::clamp(voiceWarp + lfo2Val * lfo2Depth * 0.65f, 0.0f, 1.0f);
+            }
+            if (lfoTarget == 6 && effLfo > 0.001f) {
+                voiceFmDepth = std::clamp(voiceFmDepth + lfoVal * effLfo * 0.60f, 0.0f, 1.0f);
+            }
+            if (lfo2Target == 6 && lfo2Depth > 0.001f) {
+                voiceFmDepth = std::clamp(voiceFmDepth + lfo2Val * lfo2Depth * 0.60f, 0.0f, 1.0f);
             }
 
             const float freq = v.currentFreqHz * bendRatio * pitchMod;
@@ -697,7 +722,7 @@ void AngelSynthDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
                 const float freq2 = freq * oscBPitchRatio;
                 osc2Val = v.osc2Single.process(waveB, freq2);
                 if (osc2Mode == 1) {
-                    extFmMod = osc2Val * (effFmDepth * v.fmEnvLevel) * 0.45f;
+                    extFmMod = osc2Val * voiceFmDepth * 0.55f;
                 }
             }
 
@@ -705,7 +730,7 @@ void AngelSynthDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
             const float osc1Morph = useOsc2Independent ? 0.0f : voiceMorph;
             const auto [rawOsc1L, rawOsc1R] = v.osc.process(
                 waveA, waveB, osc1Morph, freq, unison, effDetune, spread,
-                fmRatio, (osc2Mode == 1 ? 0.0f : effFmDepth * v.fmEnvLevel), effDrift, oscBPitchRatio,
+                fmRatio, (osc2Mode == 1 ? 0.0f : voiceFmDepth), effDrift, oscBPitchRatio,
                 osc1WarpMode, voiceWarp, extFmMod);
 
             float oscL = rawOsc1L * osc1Level;
@@ -757,27 +782,39 @@ void AngelSynthDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
                 texSig = v.texture.process(texMode) * effTexLvl * 0.28f;
             }
 
-            const float sigL = oscL + osc4PreL + subSig + texSig;
-            const float sigR = oscR + osc4PreR + subSig + texSig;
+            float sigL = oscL + osc4PreL + subSig + texSig;
+            float sigR = oscR + osc4PreR + subSig + texSig;
+            if (filterDriveGain > 1.01f) {
+                sigL = std::tanh(sigL * filterDriveGain);
+                sigR = std::tanh(sigR * filterDriveGain);
+            }
 
             const float keyTrackRatio = std::pow(2.0f, ((static_cast<float>(v.midiNote) - 60.0f) / 12.0f) * fltKeyTrack01);
             float cutoffMod = effCutoff * keyTrackRatio * std::pow(2.0f, fltEnvAmt * fEnv * 3.5f);
             if (lfoTarget == 1 && effLfo > 0.001f) {
-                cutoffMod *= std::pow(2.0f, lfoVal * effLfo * 1.5f);
+                cutoffMod *= std::pow(2.0f, lfoVal * effLfo * 2.0f);
             }
             if (lfo2Target == 1 && lfo2Depth > 0.001f) {
-                cutoffMod *= std::pow(2.0f, lfo2Val * lfo2Depth * 1.5f);
+                cutoffMod *= std::pow(2.0f, lfo2Val * lfo2Depth * 2.0f);
+            }
+
+            float voiceRes = fltRes;
+            if (lfoTarget == 7 && effLfo > 0.001f) {
+                voiceRes = std::clamp(voiceRes + lfoVal * effLfo * 0.40f, 0.0f, 0.94f);
+            }
+            if (lfo2Target == 7 && lfo2Depth > 0.001f) {
+                voiceRes = std::clamp(voiceRes + lfo2Val * lfo2Depth * 0.40f, 0.0f, 0.94f);
             }
 
             float fL = 0.0f;
             float fR = 0.0f;
             if (fltMode == SynthZdfFilter::Mode::CombPos || fltMode == SynthZdfFilter::Mode::CombNeg) {
                 const bool negComb = (fltMode == SynthZdfFilter::Mode::CombNeg);
-                fL = v.combL.process(sigL, cutoffMod, fltRes, negComb);
-                fR = v.combR.process(sigR, cutoffMod, fltRes, negComb);
+                fL = v.combL.process(sigL, cutoffMod, voiceRes, negComb);
+                fR = v.combR.process(sigR, cutoffMod, voiceRes, negComb);
             } else {
-                fL = v.filterL.process(sigL, fltMode, cutoffMod, fltRes, effWarmth * 0.35f);
-                fR = v.filterR.process(sigR, fltMode, cutoffMod, fltRes, effWarmth * 0.35f);
+                fL = v.filterL.process(sigL, fltMode, cutoffMod, voiceRes, effWarmth * 0.35f);
+                fR = v.filterR.process(sigR, fltMode, cutoffMod, voiceRes, effWarmth * 0.35f);
             }
 
             fL += osc4PostL;

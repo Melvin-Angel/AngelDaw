@@ -74,11 +74,13 @@ private:
         float dcPrevIn = 0.0f;
         float dcPrevOut = 0.0f;
         float usLpState = 0.0f;
+        float preLpState = 0.0f;
 
         void reset() noexcept {
             prevX = prevAD = 0.0f;
             dcPrevIn = dcPrevOut = 0.0f;
             usLpState = 0.0f;
+            preLpState = 0.0f;
         }
     };
 
@@ -162,10 +164,11 @@ private:
     int fbMask_ = 0;
     int fbWritePos_ = 0;
 
-    // 1-pole feedback filters
+    // 1-pole feedback filters & silence gate envelope
     float fbLpStateL_ = 0.0f, fbLpStateR_ = 0.0f;
     float fbHpStateL_ = 0.0f, fbHpStateR_ = 0.0f;
     float fbHpPrevInL_ = 0.0f, fbHpPrevInR_ = 0.0f;
+    float fbGateEnv_ = 0.0f;
 
     // LR4 3-band crossover per channel (Low < 250 Hz, Mid 250..2500 Hz, High > 2500 Hz)
     // + 2500 Hz all-pass phase alignment on the Low band

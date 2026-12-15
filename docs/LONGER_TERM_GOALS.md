@@ -1,8 +1,8 @@
-# AngelDaw — Longer-Term Goals & Roadmap (`v1.0.0 Candidate 1`)
+# AngelDaw — Longer-Term Goals & Roadmap (`v1.0.0 Candidate 3`)
 
-This document captures larger, multi-session architectural features and hardening items beyond `v1.0.0 Candidate 1`.
+This document captures larger, multi-session architectural features and hardening items beyond `v1.0.0 Candidate 3`.
 
-> **Completed in `v1.0.0 Candidate 1`:** 19-Device AngelDaw Native Suite (`AngelSynth`, `AngelBass`, `AngelDrums`, `QuickSampler`, `MultiSampler`, 14 Native FX including `AngelTune` & `Multi Reverb` Convolution Mode), Melodyne-style Clip Editor `Tuning` Tab, Hardware MIDI Learn (`Ctrl+Shift+M`), Curved Automation Handles (`Standard` / `SCurve` / `Step`), Full CLAP C ABI Hosting, Mastering Export (`Range` / `Tail` / `Dither`), Bundled VST3 Removal, and Ubuntu/Linux Cross-Platform Hardening (`15/15` CTest PASS).
+> **Completed in `v1.0.0 Candidate 3`:** 20-Device AngelDaw Native Suite (`AngelSynth` 96 presets, `AngelBass` 48 presets, `AngelDrums` 64 presets, `QuickSampler`, `MultiSampler`, 15 Native FX including new `Noise Gate`, `Multi-Comp` ARC/Electro/Gate/Ceiling, `AngelTune` & `Multi Reverb` Convolution Mode), Per-Track MIDI Scale Mapping & 4×4 `PadChordsPanel`, Drag-and-Drop Track Reordering & Nested Group Tracks, Live-Monitoring Engine Hardening, Melodyne-style Clip Editor `Tuning` Tab, Standalone `Audio Cleanup`, Hardware MIDI Learn (`Ctrl+Shift+M`), Curved Automation Handles (`Standard` / `SCurve` / `Step`), Full CLAP C ABI Hosting, Mastering Export (`Range` / `Tail` / `Dither`), Bundled VST3 Removal, and Ubuntu/Linux Cross-Platform Hardening (`17/17` CTest PASS).
 
 ---
 
@@ -35,11 +35,10 @@ Once core DAW workflows feel effortless, build proprietary, zero-external-depend
 ---
 
 ## 4. Distribution, Licensing Audit & Cross-OS Hardening
-- **Bundled Third-Party Plugin Licensing Audit:**
-  - Audit all binaries and sources under `plugins/bundled` and `third_party/` (e.g., AGPL/GPL vs. MIT/BSD/ISC/permissive vs. personal/non-commercial licenses) before any public binary distribution.
-  - Separate or replace any copyleft-restricted bundled plugins with permissively licensed or proprietary stock equivalents for commercial/distributable builds.
-- **Linux PipeWire / JACK / ALSA Validation:**
-  - End-to-end audio device enumeration, low-latency buffer/sample-rate switching, MIDI hot-plugging, and X11/Wayland VST3/CLAP editor hosting tests on Linux.
+- **Bundled Third-Party Plugin Removal *(Completed)*:**
+  - All bundled third-party VST3s have been removed; AngelDaw ships 100% proprietary Native FX & Instruments (20 devices) with legacy project auto-mapping and full user-installed VST3/CLAP hosting.
+- **Real-World ASIO & Linux PipeWire / JACK / ALSA Validation:**
+  - End-to-end Windows ASIO vocal/beat tracking (`Noise Gate` + `AngelTune` + `RVox Upfront Vocal`), audio device enumeration, low-latency buffer/sample-rate switching, MIDI hot-plugging, and X11/Wayland VST3/CLAP editor hosting tests on Ubuntu Linux.
 - **Plugin Crash Sandboxing *(Implemented)*:**
   - Out-of-process plugin hosting (`--host-plugin` worker + `SandboxedPluginInstance`) with shared-memory audio/MIDI IPC, heartbeat watchdog, and inline **"Plugin Crashed — Reload"** state-blob recovery is implemented (toggleable in `Settings > Plugins`).
 - **Expanded Automated & Soak Tests:**

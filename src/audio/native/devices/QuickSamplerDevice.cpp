@@ -57,7 +57,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout QuickSamplerDevice::createPa
 
     // Pitch / Classic
     layout.add(std::make_unique<juce::AudioParameterInt>(
-        juce::ParameterID{"root_key", 1}, "Root Key", 0, 127, 60));
+        juce::ParameterID{"root_key", 1}, "Sample Key", 0, 127, 60,
+        juce::AudioParameterIntAttributes().withStringFromValueFunction([](int v, int) {
+            static const char* kNames[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+            const int clamped = std::clamp(v, 0, 127);
+            const int note = clamped % 12;
+            const int oct = (clamped / 12) - 2; // C3 = 60, C1 = 36
+            return juce::String(kNames[note]) + juce::String(oct);
+        })));
     layout.add(std::make_unique<juce::AudioParameterInt>(
         juce::ParameterID{"transpose", 1}, "Transpose", -24, 24, 0));
     layout.add(std::make_unique<juce::AudioParameterFloat>(
@@ -553,6 +560,7 @@ void QuickSamplerDevice::triggerNoteForMode(int midiNote,
     p.playbackMode = SamplerVoiceParams::PlaybackMode::OneShot;
     p.loopMode = SamplerVoiceParams::LoopMode::Off;
     p.rootKeyMidi = midiNote;
+    p.fixedPitch = true;
 
     const float sNorm = std::clamp(sliceMarkers[sliceIdx], 0.0f, 0.999f);
     const float eNorm = (playMode == SlicePlayMode::Thru)

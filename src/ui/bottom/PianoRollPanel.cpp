@@ -339,7 +339,15 @@ PianoRollPanel::PianoRollPanel(ProjectModel& project, AudioEngine* audioEngine)
     followProjectKeyBtn_.onClick = configChanged;
     customRootCombo_.onChange = configChanged;
     customScaleCombo_.onChange = configChanged;
-    whiteKeyMapBtn_.onClick = configChanged;
+    whiteKeyMapBtn_.onClick = [this]() {
+        if (syncingPerformanceControls_) return;
+        if (!scaleMapBtn_.getToggleState()) {
+            // Clicking White=Scale while Scale Map is off should activate Scale Map + White-Key Fold immediately
+            scaleMapBtn_.setToggleState(true, juce::dontSendNotification);
+            whiteKeyMapBtn_.setToggleState(true, juce::dontSendNotification);
+        }
+        commitPerformanceConfig("Toggle White-Key Scale Map");
+    };
     blackKeyModeCombo_.onChange = configChanged;
     chordModeBtn_.onClick = configChanged;
     performanceChordShapeCombo_.onChange = configChanged;
@@ -517,7 +525,34 @@ void PianoRollPanel::setTargetClip(const std::string& clipId) {
     syncPerformanceControls();
 }
 
+void PianoRollPanel::setSelectedTrack(const std::string& trackId) {
+    selectedTrackId_ = trackId;
+    if (const auto* t = project_.findTrackById(trackId); t && t->type == TrackType::Midi) {
+        // Keep clipId_ pointing to a clip on this track if possible, or clear if none
+        bool clipBelongsToTrack = false;
+        for (const auto& c : t->midiClips) {
+            if (c.id == clipId_) { clipBelongsToTrack = true; break; }
+        }
+        if (!clipBelongsToTrack) {
+            if (!t->midiClips.empty()) {
+                clipId_ = t->midiClips.front().id;
+            } else {
+                clipId_.clear();
+            }
+            selectedNoteIds_.clear();
+        }
+    }
+    rebuildVisiblePitches();
+    syncPerformanceControls();
+    repaint();
+}
+
 TrackModel* PianoRollPanel::getPerformanceTrack() noexcept {
+    if (!selectedTrackId_.empty()) {
+        if (auto* sel = project_.findTrackById(selectedTrackId_); sel && sel->type == TrackType::Midi) {
+            return sel;
+        }
+    }
     for (auto& track : project_.tracks) {
         for (const auto& clip : track.midiClips) if (clip.id == clipId_) return &track;
         for (auto& lane : track.takeLanes)

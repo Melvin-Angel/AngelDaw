@@ -182,7 +182,8 @@ void ClipComponent::mouseMove(const juce::MouseEvent& e) {
             return;
         }
     }
-    if (e.x <= 8 || e.x >= getWidth() - 10) {
+    const bool inEdgeZone = (e.y <= kTitleBarHeight + 8);
+    if (inEdgeZone && (e.x <= 8 || e.x >= getWidth() - 10)) {
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
     } else if (e.y <= kTitleBarHeight) {
         setMouseCursor(juce::MouseCursor::DraggingHandCursor);
@@ -211,17 +212,25 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
             }
         }
         if (dragAction_ == DragAction::None) {
+            const bool inEdgeZone = (e.y <= kTitleBarHeight + 8);
             if (!isMidi_ && (e.mods.isCtrlDown() || e.mods.isCommandDown()) && e.mods.isAltDown()) {
                 dragAction_ = DragAction::SlipContent;
-            } else if (e.x >= getWidth() - 10) {
+            } else if (e.y > kTitleBarHeight && e.mods.isShiftDown()) {
+                // Shift-drag starting anywhere in the lower clip body highlights a time selection
+                dragAction_ = DragAction::TimeSelect;
+                if (onBodyShiftDragStart) {
+                    onBodyShiftDragStart(pe.x);
+                }
+                return;
+            } else if (inEdgeZone && e.x >= getWidth() - 10) {
                 dragAction_ = DragAction::ResizeRight;
                 stretchMode_ = (e.mods.isShiftDown() || e.mods.isAltDown());
-            } else if (e.x <= 8) {
+            } else if (inEdgeZone && e.x <= 8) {
                 dragAction_ = DragAction::TrimLeft;
             } else if (e.y <= kTitleBarHeight) {
                 dragAction_ = DragAction::Move;
             } else {
-                // Lower clip body: Ableton-style playhead placement / playback skip (do NOT select/move clip)
+                // Lower clip body (including Beat 1 left edge): Ableton-style playhead placement
                 if (onBodyClickedForPlayhead) {
                     onBodyClickedForPlayhead(pe.x, e.mods.isAltDown());
                 }
@@ -291,7 +300,13 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
     }
 }
 
-void ClipComponent::mouseDoubleClick(const juce::MouseEvent&) {
+void ClipComponent::mouseDoubleClick(const juce::MouseEvent& e) {
+    // Double-clicking near the left edge of a clip places the playhead at that edge (e.g. Beat 1)
+    if (e.x <= 10 && onBodyClickedForPlayhead) {
+        const auto pe = getParentComponent() ? e.getEventRelativeTo(getParentComponent()) : e;
+        onBodyClickedForPlayhead(pe.x, e.mods.isAltDown());
+        return;
+    }
     if (onDoubleClickClip) {
         onDoubleClickClip(clipId_, trackId_, isMidi_);
     }
@@ -300,6 +315,11 @@ void ClipComponent::mouseDoubleClick(const juce::MouseEvent&) {
 void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
     if (e.mods.isPopupMenu() || dragAction_ == DragAction::None) return;
     const auto pe = getParentComponent() ? e.getEventRelativeTo(getParentComponent()) : e;
+    if (dragAction_ == DragAction::TimeSelect) {
+        didDrag_ = true;
+        if (onBodyShiftDragUpdate) onBodyShiftDragUpdate(pe.x);
+        return;
+    }
     const int dx = pe.x - dragLastParentX_;
     const int dy = pe.y - dragLastParentY_;
 
@@ -343,6 +363,13 @@ void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void ClipComponent::mouseUp(const juce::MouseEvent& e) {
+    if (dragAction_ == DragAction::TimeSelect) {
+        if (onBodyShiftDragEnd) onBodyShiftDragEnd();
+        didDrag_ = false;
+        dragAction_ = DragAction::None;
+        stretchMode_ = false;
+        return;
+    }
     if (didDrag_) {
         const auto pe = getParentComponent() ? e.getEventRelativeTo(getParentComponent()) : e;
         const double totalDeltaBeats = static_cast<double>(pe.x - dragStartParentX_) / pixelsPerBeat_;
