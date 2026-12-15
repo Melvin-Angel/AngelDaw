@@ -98,6 +98,7 @@ private:
         double phase1 = 0.0;
         std::array<double, 6> hatPhases{};
         float pitchEnv = 0.0f;
+        float fastPitchEnv = 0.0f;
         float ampEnv = 0.0f;
         float noiseEnv = 0.0f;
         float chokeGain = 1.0f;

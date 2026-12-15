@@ -49,6 +49,7 @@ void DrumSynthCore::reset() noexcept {
         v.ampEnv = 0.0f;
         v.noiseEnv = 0.0f;
         v.pitchEnv = 0.0f;
+        v.fastPitchEnv = 0.0f;
         v.svfIc1 = v.svfIc2 = 0.0f;
         v.svf2Ic1 = v.svf2Ic2 = 0.0f;
         v.hpPrev = v.hpOut = v.lpState = 0.0f;
@@ -103,6 +104,7 @@ void DrumSynthCore::trigger(const DrumSynthParams& params, float velocity, float
     v.phase1 = 0.0;
     v.hatPhases.fill(0.0);
     v.pitchEnv = 1.0f;
+    v.fastPitchEnv = 1.0f;
     v.ampEnv = 1.0f;
     v.noiseEnv = 1.0f;
     v.chokeGain = 1.0f;
@@ -149,181 +151,225 @@ void DrumSynthCore::renderVoiceSample(Voice& v, float& outL, float& outR) noexce
 
     switch (v.params.model) {
         case DrumSynthModel::Kick: {
-            float baseFreq = 50.0f * pitchRatio;
-            float sweepDepth = 1.2f + 4.8f * velPunch;
-            float sweepTau = 0.010f + 0.032f * (1.0f - 0.5f * velPunch);
-            float clickDur = 0.006f;
-            float clickAmt = 0.15f + 0.45f * velTone;
-            float chestAmt = 0.0f;
+            // 2-stage pitch envelope: ultra-fast transient snap + weighty sub-body sweep
+            float baseFreq = 46.0f * pitchRatio;
+            float fastSweepDepth = 4.5f + 8.0f * velPunch;
+            float fastSweepTau = 0.0022f + 0.0018f * (1.0f - velPunch);
+            float sweepDepth = 1.4f + 3.2f * velPunch;
+            float sweepTau = 0.016f + 0.026f * (1.0f - 0.5f * velPunch);
+            float clickDur = 0.0055f;
+            float clickAmt = 0.22f + 0.52f * velTone;
+            float chestAmt = 0.24f;
+            float bodyHarm = 0.14f + 0.16f * velTone;
 
-            if (character == 1) { // Punch 909: harder high-freq click + 120-180 Hz mid-chest knock
-                baseFreq = 54.0f * pitchRatio;
-                sweepDepth = 1.8f + 5.2f * velPunch;
-                sweepTau = 0.014f + 0.020f * (1.0f - 0.5f * velPunch);
-                clickDur = 0.009f;
-                clickAmt = 0.35f + 0.65f * velTone;
-                chestAmt = 0.32f;
-            } else if (character == 2) { // Acoustic / Afro: tight woody beater + shorter pitch drop
-                baseFreq = 60.0f * pitchRatio;
-                sweepDepth = 0.9f + 2.8f * velPunch;
-                sweepTau = 0.007f + 0.012f * (1.0f - 0.5f * velPunch);
-                clickDur = 0.004f;
-                clickAmt = 0.25f + 0.40f * velTone;
-                chestAmt = 0.18f;
+            if (character == 1) { // Hard Trap / 909: aggressive snap + 135 Hz chest knock + crisp beater
+                baseFreq = 50.0f * pitchRatio;
+                fastSweepDepth = 6.5f + 10.0f * velPunch;
+                fastSweepTau = 0.0028f;
+                sweepDepth = 1.8f + 3.8f * velPunch;
+                sweepTau = 0.018f + 0.018f * (1.0f - 0.5f * velPunch);
+                clickDur = 0.0075f;
+                clickAmt = 0.38f + 0.65f * velTone;
+                chestAmt = 0.42f;
+                bodyHarm = 0.20f + 0.18f * velTone;
+            } else if (character == 2) { // Boom Bap / Acoustic MPC: papery beater + woody 160 Hz shell + warm rolloff
+                baseFreq = 56.0f * pitchRatio;
+                fastSweepDepth = 2.8f + 4.5f * velPunch;
+                fastSweepTau = 0.0032f;
+                sweepDepth = 0.95f + 2.2f * velPunch;
+                sweepTau = 0.011f + 0.014f * (1.0f - 0.5f * velPunch);
+                clickDur = 0.0085f;
+                clickAmt = 0.34f + 0.48f * velTone;
+                chestAmt = 0.34f;
+                bodyHarm = 0.18f;
             }
 
-            const float pDecay = std::exp(-dt / sweepTau);
-            v.pitchEnv *= pDecay;
+            v.fastPitchEnv *= std::exp(-dt / fastSweepTau);
+            v.pitchEnv *= std::exp(-dt / sweepTau);
 
-            const float freq = baseFreq * (1.0f + sweepDepth * v.pitchEnv);
+            const float freq = baseFreq * (1.0f + sweepDepth * v.pitchEnv + fastSweepDepth * v.fastPitchEnv);
             v.phase0 += static_cast<double>(freq) / sampleRate_;
             if (v.phase0 >= 1.0) v.phase0 -= 1.0;
 
-            const float body = std::sin(static_cast<float>(kTwoPi * v.phase0));
+            const float p0 = static_cast<float>(kTwoPi * v.phase0);
+            // Rich harmonic sub-body (2nd/3rd harmonics so kick punches on all speakers)
+            const float bodyRaw = std::sin(p0) + bodyHarm * std::sin(2.0f * p0) + (bodyHarm * 0.35f) * std::sin(3.0f * p0);
+            const float body = fastTanh(bodyRaw * (1.15f + 0.35f * velPunch));
+
             float chest = 0.0f;
             if (chestAmt > 0.001f) {
-                v.phase1 += static_cast<double>(145.0f * pitchRatio) / sampleRate_;
+                const float chestHz = (character == 2 ? 158.0f : 132.0f) * pitchRatio;
+                v.phase1 += static_cast<double>(chestHz) / sampleRate_;
                 if (v.phase1 >= 1.0) v.phase1 -= 1.0;
-                const float chestEnv = std::exp(-static_cast<float>(v.ageSec) / 0.028f);
+                const float chestEnv = std::exp(-static_cast<float>(v.ageSec) / (character == 2 ? 0.022f : 0.030f));
                 chest = std::sin(static_cast<float>(kTwoPi * v.phase1)) * chestEnv * chestAmt;
             }
 
-            const float clickEnv = (v.ageSec < clickDur) ? (1.0f - static_cast<float>(v.ageSec) / clickDur) : 0.0f;
+            const float clickEnv = (v.ageSec < clickDur) ? std::exp(-static_cast<float>(v.ageSec) / (clickDur * 0.38f)) : 0.0f;
             const float rawNoise = nextWhite(v.rng);
-            const float clickSig = (character == 2)
-                ? svfBandpass(rawNoise, 1100.0f + 1600.0f * velTone, 0.45f, sr, v.svfIc1, v.svfIc2)
-                : rawNoise;
-            const float click = clickSig * clickEnv * clickAmt;
+            const float clickFc = (character == 2) ? (1600.0f + 1800.0f * velTone) : (2600.0f + 3600.0f * velTone);
+            const float clickSig = svfBandpass(rawNoise, clickFc, character == 2 ? 0.42f : 0.28f, sr, v.svfIc1, v.svfIc2);
+            const float click = clickSig * clickEnv * clickAmt * 1.45f;
 
-            const float ampCoeff = std::exp(-3.8f / (decaySec * sr));
+            const float ampCoeff = std::exp(-3.6f / (decaySec * sr));
             v.ampEnv *= ampCoeff;
 
             out = (body + chest + click) * v.ampEnv;
+            if (character == 2) {
+                // Warm MPC/tape high-end smoothing (~7.5 kHz)
+                const float lpA = 1.0f - std::exp(-static_cast<float>(kTwoPi) * (5500.0f + 4500.0f * velTone) / sr);
+                v.lpState += lpA * (out - v.lpState);
+                out = v.lpState;
+            }
             break;
         }
 
         case DrumSynthModel::Snare: {
-            float bodyFreq = (character == 2 ? 225.0f : 185.0f) * pitchRatio;
-            const float pCoeff = std::exp(-dt / (character == 1 ? 0.014f : 0.020f));
+            float bodyFreq = (character == 2 ? 182.0f : (character == 1 ? 208.0f : 192.0f)) * pitchRatio;
+            const float pCoeff = std::exp(-dt / (character == 1 ? 0.009f : 0.016f));
             v.pitchEnv *= pCoeff;
-            const float freq = bodyFreq * (1.0f + 0.8f * velPunch * v.pitchEnv);
+            v.fastPitchEnv *= std::exp(-dt / 0.0025f);
+            const float freq = bodyFreq * (1.0f + 0.65f * velPunch * v.pitchEnv + 1.8f * velPunch * v.fastPitchEnv);
 
             v.phase0 += static_cast<double>(freq) / sampleRate_;
             if (v.phase0 >= 1.0) v.phase0 -= 1.0;
-            v.phase1 += static_cast<double>(freq * (character == 2 ? 1.84f : 1.52f)) / sampleRate_;
+            v.phase1 += static_cast<double>(freq * (character == 2 ? 1.86f : 1.58f)) / sampleRate_;
             if (v.phase1 >= 1.0) v.phase1 -= 1.0;
 
-            const float shellDecay = std::max(0.025f, decaySec * (character == 2 ? 0.55f : 0.38f));
+            const float shellDecay = std::max(0.024f, decaySec * (character == 2 ? 0.52f : 0.34f));
             const float shellEnv = std::exp(-static_cast<float>(v.ageSec) / shellDecay);
-            const float shell = (0.68f * std::sin(static_cast<float>(kTwoPi * v.phase0)) +
-                                 0.32f * std::sin(static_cast<float>(kTwoPi * v.phase1))) * shellEnv;
+            const float shellRaw = 0.68f * std::sin(static_cast<float>(kTwoPi * v.phase0)) +
+                                   0.32f * std::sin(static_cast<float>(kTwoPi * v.phase1));
+            const float shell = fastTanh(shellRaw * (1.2f + 0.5f * velPunch)) * shellEnv;
 
-            const float wireCoeff = std::exp(-4.2f / (decaySec * sr));
+            const float wireCoeff = std::exp(-4.0f / (decaySec * sr));
             v.noiseEnv *= wireCoeff;
             v.ampEnv = std::max(shellEnv, v.noiseEnv);
 
             const float white = nextWhite(v.rng);
-            float wireFc = 1400.0f + 4200.0f * velTone;
-            float wireRes = 0.25f;
-            float wireGain = 0.55f + 0.75f * velTone;
-            float shellGain = 1.0f - 0.45f * velTone;
+            // Dual-layer snare wires: mid-body rattle + high-air crisp sizzle
+            float midWireFc = 1800.0f + 2200.0f * velTone;
+            float hiWireFc  = 5200.0f + 5200.0f * velTone;
+            float midGain   = 0.58f + 0.45f * velTone;
+            float hiGain    = 0.38f + 0.68f * velTone;
+            float shellGain = 1.05f - 0.35f * velTone;
 
-            if (character == 1) { // Crisp 909 / Trap: tight high-passed snap + sharp crack
-                wireFc = 2200.0f + 5600.0f * velTone;
-                wireRes = 0.32f;
-                wireGain = 0.75f + 0.85f * velTone;
-                shellGain *= 0.85f;
-            } else if (character == 2) { // Rim-Snare / Afro: prominent woody/metallic shell ping + tight dry wire
-                wireFc = 1800.0f + 3200.0f * velTone;
-                wireRes = 0.42f;
-                wireGain = 0.32f + 0.45f * velTone;
-                shellGain = 1.20f - 0.25f * velTone;
+            if (character == 1) { // Hybrid Trap: razor-sharp crack + glassy 9 kHz sizzle
+                midWireFc = 2400.0f + 2400.0f * velTone;
+                hiWireFc  = 6800.0f + 5500.0f * velTone;
+                midGain   = 0.72f + 0.55f * velTone;
+                hiGain    = 0.55f + 0.85f * velTone;
+                shellGain = 0.95f - 0.25f * velTone;
+            } else if (character == 2) { // Boom Bap / Acoustic: fat wooden shell + dusty mid rattle + vintage room
+                midWireFc = 1400.0f + 2000.0f * velTone;
+                hiWireFc  = 4200.0f + 3200.0f * velTone;
+                midGain   = 0.68f + 0.42f * velTone;
+                hiGain    = 0.22f + 0.35f * velTone;
+                shellGain = 1.28f - 0.22f * velTone;
             }
 
-            const float wires = svfBandpass(white, wireFc, wireRes, sr, v.svfIc1, v.svfIc2) * v.noiseEnv;
-            const float crack = (v.ageSec < 0.003) ? (white * (character == 1 ? 0.75f : 0.50f) * velPunch) : 0.0f;
-            out = shell * shellGain + wires * wireGain + crack;
+            const float midWires = svfBandpass(white, midWireFc, 0.34f, sr, v.svfIc1, v.svfIc2) * v.noiseEnv;
+            const float hiWires  = svfBandpass(white, hiWireFc,  0.22f, sr, v.svf2Ic1, v.svf2Ic2) * v.noiseEnv;
+            const float stickSnap = (v.ageSec < 0.004)
+                ? (white * std::exp(-static_cast<float>(v.ageSec) / 0.0014f) * (character == 1 ? 0.95f : 0.65f) * velPunch)
+                : 0.0f;
+
+            out = fastTanh((shell * shellGain + midWires * midGain + hiWires * hiGain + stickSnap) * 1.15f);
             break;
         }
 
         case DrumSynthModel::Clap: {
             const float white = nextWhite(v.rng);
-            const float bp = svfBandpass(white, (950.0f + 2200.0f * velTone) * std::clamp(pitchRatio, 0.5f, 2.2f),
-                                         character == 1 ? 0.34f : 0.44f, sr, v.svfIc1, v.svfIc2);
+            const float bpMid = svfBandpass(white, (980.0f + 1300.0f * velTone) * std::clamp(pitchRatio, 0.5f, 2.2f),
+                                            0.42f, sr, v.svfIc1, v.svfIc2);
+            const float bpHi  = svfBandpass(white, (2600.0f + 3200.0f * velTone) * std::clamp(pitchRatio, 0.5f, 2.2f),
+                                            0.28f, sr, v.svf2Ic1, v.svf2Ic2);
+            const float clapNoise = bpMid * 0.72f + bpHi * (0.48f + 0.45f * velTone);
 
-            int numBursts = 3;
-            float spacing = 0.009f + 0.005f * (1.0f - velPunch);
+            // Organic uneven multi-hand flam timings (real hands are never robotically spaced)
+            static constexpr float kFlamTimes[6] = { 0.0f, 0.0068f, 0.0152f, 0.0248f, 0.0365f, 0.0490f };
+            int numBursts = 4;
+            float timeScale = 0.85f + 0.45f * (1.0f - velPunch);
             float tailScale = 0.55f;
-            if (character == 1) { // Tight Snap / Drill
-                numBursts = 2;
-                spacing = 0.0045f + 0.002f * (1.0f - velPunch);
-                tailScale = 0.32f;
-            } else if (character == 2) { // Crowd / Wide
+            if (character == 1) { // Tight Trap Snap / Drill
+                numBursts = 3;
+                timeScale = 0.52f + 0.25f * (1.0f - velPunch);
+                tailScale = 0.34f;
+            } else if (character == 2) { // Crowd / Boom Bap Wide
                 numBursts = 6;
-                spacing = 0.014f + 0.008f * (1.0f - velPunch);
-                tailScale = 0.72f;
+                timeScale = 1.10f + 0.55f * (1.0f - velPunch);
+                tailScale = 0.75f;
             }
 
             const float t = static_cast<float>(v.ageSec);
             float burst = 0.0f;
             float panBurst = 0.0f;
             for (int b = 0; b < numBursts; ++b) {
-                const float bt = t - static_cast<float>(b) * spacing;
-                if (bt >= 0.0f && bt < spacing * 1.15f) {
-                    const float envB = std::exp(-bt / 0.0035f);
+                const float bt = t - kFlamTimes[b] * timeScale;
+                if (bt >= 0.0f && bt < 0.016f) {
+                    const float envB = std::exp(-bt / 0.0032f);
                     burst += envB;
                     panBurst += ((b % 2 == 0) ? 1.0f : -1.0f) * envB;
                 }
             }
-            const float tailStart = static_cast<float>(numBursts) * spacing;
+            const float tailStart = kFlamTimes[numBursts - 1] * timeScale + 0.004f;
             float tail = 0.0f;
             if (t >= tailStart) {
                 tail = std::exp(-(t - tailStart) / std::max(0.022f, decaySec * tailScale));
             }
             v.ampEnv = (t < tailStart) ? 1.0f : tail;
-            out = bp * (burst * 0.72f + tail * (character == 1 ? 0.55f : 0.85f));
+            out = fastTanh(clapNoise * (burst * 0.78f + tail * (character == 1 ? 0.58f : 0.88f)) * 1.15f);
             if (width01 > 0.01f) {
-                const float decorr = svfBandpass(nextWhite(v.rng), 1400.0f + 1800.0f * velTone, 0.3f, sr, v.svf2Ic1, v.svf2Ic2);
-                sideDiff = (bp * panBurst * 0.55f + decorr * tail * 0.60f) * width01;
+                sideDiff = (clapNoise * panBurst * 0.55f + (bpHi - bpMid) * tail * 0.55f) * width01;
             }
             break;
         }
 
         case DrumSynthModel::ClosedHat:
         case DrumSynthModel::OpenHat: {
-            static constexpr float kHatRatios[6] = { 1.0f, 1.447f, 1.617f, 1.926f, 2.502f, 2.663f };
-            const float baseHatHz = 340.0f * pitchRatio;
+            // Inharmonic cross-FM bronze cymbal partials (eliminates robotic square-wave beep)
+            static constexpr float kHatRatios[6] = { 1.0f, 1.342f, 1.618f, 2.094f, 2.571f, 3.117f };
+            const float baseHatHz = 365.0f * pitchRatio;
             float metallic = 0.0f;
+            float prevOsc = 0.0f;
             for (int k = 0; k < 6; ++k) {
                 const float f = std::clamp(baseHatHz * kHatRatios[k], 80.0f, sr * 0.44f);
                 v.hatPhases[static_cast<size_t>(k)] += static_cast<double>(f) / sampleRate_;
                 if (v.hatPhases[static_cast<size_t>(k)] >= 1.0) v.hatPhases[static_cast<size_t>(k)] -= 1.0;
-                metallic += (v.hatPhases[static_cast<size_t>(k)] < 0.5) ? 0.16f : -0.16f;
+                const float ph = static_cast<float>(kTwoPi * v.hatPhases[static_cast<size_t>(k)]);
+                const float osc = std::sin(ph + prevOsc * 1.35f);
+                prevOsc = osc;
+                metallic += osc * 0.18f;
             }
             const float white = nextWhite(v.rng);
-            float raw = metallic * (0.65f + 0.25f * velPunch) + white * 0.35f;
-            if (character == 1) { // Modern Trap / Drill: brighter noise-weighted sizzle
-                raw = metallic * (0.40f + 0.20f * velPunch) + white * 0.65f;
-            } else if (character == 2) { // Lo-Fi / Crushed: pre-filter sample-rate decimation
-                if (++v.crushCounter >= 4) {
+            const float stickTick = (v.ageSec < 0.0022)
+                ? (white * std::exp(-static_cast<float>(v.ageSec) / 0.0008f) * 0.55f * velPunch)
+                : 0.0f;
+
+            float raw = metallic * (0.58f + 0.22f * velPunch) + white * 0.42f + stickTick;
+            if (character == 1) { // Modern Trap / Drill: glassy air-weighted sizzle + crisp tick
+                raw = metallic * (0.36f + 0.18f * velPunch) + white * 0.68f + stickTick * 1.3f;
+            } else if (character == 2) { // Boom Bap / Acoustic MPC: warm bronze + gentle 12-bit grit
+                raw = metallic * 0.55f + white * 0.45f + stickTick * 0.7f;
+                if (++v.crushCounter >= 2) {
                     v.crushCounter = 0;
-                    v.crushHold = std::round(raw * 12.0f) / 12.0f;
+                    v.crushHold = std::round(raw * 24.0f) / 24.0f;
                 }
-                raw = v.crushHold;
+                raw = 0.55f * raw + 0.45f * v.crushHold;
             }
 
             // High-pass sheen
-            const float hp = 0.90f * (v.hpOut + raw - v.hpPrev);
+            const float hp = 0.92f * (v.hpOut + raw - v.hpPrev);
             v.hpPrev = raw;
             v.hpOut = hp;
 
-            const float bpFc = (character == 1 ? 6800.0f : 4800.0f) + 6000.0f * velTone;
-            const float bp = svfBandpass(hp, bpFc, 0.22f, sr, v.svfIc1, v.svfIc2);
+            const float bpFc = (character == 1 ? 7800.0f : (character == 2 ? 4600.0f : 5600.0f)) + 5800.0f * velTone;
+            const float bp = svfBandpass(hp, bpFc, 0.24f, sr, v.svfIc1, v.svfIc2);
             const float effDecay = (v.params.model == DrumSynthModel::ClosedHat)
                 ? std::min(decaySec, 0.28f)
                 : std::max(decaySec, 0.16f);
             v.ampEnv *= std::exp(-4.5f / (effDecay * sr));
-            out = (hp * (character == 1 ? 0.55f : 0.42f) + bp * 0.85f) * v.ampEnv;
+            out = (hp * (character == 1 ? 0.62f : 0.44f) + bp * 0.88f) * v.ampEnv;
             if (width01 > 0.01f) {
                 sideDiff = (hp * 0.35f - bp * 0.25f) * v.ampEnv * width01;
             }

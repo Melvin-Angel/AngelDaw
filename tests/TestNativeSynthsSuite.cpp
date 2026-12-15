@@ -59,14 +59,14 @@ void assertFiniteAndBounded(const juce::AudioBuffer<float>& buf) {
 }
 
 void testPresetBankIntegrity() {
-    std::cout << "[1/6] Testing Preset Bank Integrity (96 AngelSynth + 48 AngelBass)...\n";
+    std::cout << "[1/6] Testing Preset Bank Integrity (102 AngelSynth + 54 AngelBass)...\n";
 
     auto synthDev = NativeDeviceRegistry::createDevice("angeldaw.angel_synth");
     REQUIRE(synthDev != nullptr && synthDev->isNativeInstrument());
     auto* synth = dynamic_cast<AngelSynthDevice*>(synthDev.get());
     REQUIRE(synth != nullptr);
     const auto synthPresets = synth->getFactoryPresets();
-    REQUIRE(synthPresets.size() == 96);
+    REQUIRE(synthPresets.size() == 102);
 
     synth->prepareToPlay(48000.0, 256);
     juce::AudioBuffer<float> buf(2, 256);
@@ -109,7 +109,7 @@ void testPresetBankIntegrity() {
     auto* bass = dynamic_cast<AngelBassDevice*>(bassDev.get());
     REQUIRE(bass != nullptr);
     const auto bassPresets = bass->getFactoryPresets();
-    REQUIRE(bassPresets.size() == 48);
+    REQUIRE(bassPresets.size() == 54);
 
     bass->prepareToPlay(48000.0, 256);
     for (int i = 0; i < static_cast<int>(bassPresets.size()); ++i) {
@@ -418,7 +418,7 @@ void testAcousticDiversity() {
     AngelSynthDevice synth;
     synth.prepareToPlay(sr, bs);
     const auto& synthPresets = getAngelSynthPresets();
-    REQUIRE(synthPresets.size() == 96);
+    REQUIRE(synthPresets.size() == 102);
 
     std::vector<AcousticFingerprint> synthFps(96);
     int darkCount = 0;
@@ -516,7 +516,7 @@ void testAcousticDiversity() {
     AngelBassDevice bass;
     bass.prepareToPlay(sr, bs);
     const auto& bassPresets = getAngelBassPresets();
-    REQUIRE(bassPresets.size() == 48);
+    REQUIRE(bassPresets.size() == 54);
 
     std::vector<AcousticFingerprint> bassFps(48);
     float minBassCent = 1e9f, maxBassCent = 0.0f;
