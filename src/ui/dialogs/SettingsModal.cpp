@@ -502,10 +502,14 @@ void SettingsModal::show(juce::Component* parent,
     opts.dialogTitle = "AngelDaw Settings";
     opts.dialogBackgroundColour = Palette::canvasBg;
     opts.escapeKeyTriggersCloseButton = true;
-    opts.useNativeTitleBar = false;
+    opts.useNativeTitleBar = true;
     opts.resizable = true;
     opts.componentToCentreAround = parent;
-    opts.launchAsync();
+    if (auto* dlg = opts.launchAsync()) {
+        dlg->setAlwaysOnTop(true);
+        dlg->toFront(true);
+        dlg->grabKeyboardFocus();
+    }
 }
 
 } // namespace angeldaw

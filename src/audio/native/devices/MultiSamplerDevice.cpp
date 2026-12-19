@@ -1,4 +1,5 @@
 #include "MultiSamplerDevice.h"
+#include <nlohmann/json.hpp>
 #include "../../../ui/theme/AngelDawLookAndFeel.h"
 
 #include <algorithm>
@@ -141,7 +142,22 @@ juce::AudioProcessorValueTreeState::ParameterLayout MultiSamplerDevice::createPa
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.8f));
     layout.add(std::make_unique<juce::AudioParameterFloat>(
         "vel_to_filter", "Vel -> Filter",
+        juce::NormalisableRange<float>(-1.0f, 1.0f, 0.01f), 0.0f));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        "vel_to_start", "Vel -> Start",
         juce::NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.0f));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        "pitch_env_amt", "Pitch Env",
+        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        "pitch_env_decay", "Pitch Decay",
+        juce::NormalisableRange<float>(1.0f, 1000.0f, 0.5f, 0.4f), 45.0f));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        "warp_mode", "Warp Mode",
+        juce::StringArray{ "Repitch", "Warp Beats", "Warp Complex" }, 0));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        "source_bpm", "Source BPM",
+        juce::NormalisableRange<float>(40.0f, 240.0f, 0.1f), 120.0f));
 
     return layout;
 }
@@ -442,12 +458,34 @@ void MultiSamplerDevice::clearZones() {
 }
 
 void MultiSamplerDevice::triggerPreviewNote(int midiNote, int vel127) noexcept {
-    pendingPreviewVel_.store(std::clamp(vel127, 1, 127), std::memory_order_relaxed);
-    pendingPreviewNoteOn_.store(std::clamp(midiNote, 0, 127), std::memory_order_release);
+    const int w = previewWritePos_.load(std::memory_order_relaxed);
+    const int next = (w + 1) % kPreviewQueueSize;
+    if (next == previewReadPos_.load(std::memory_order_acquire)) return;
+    previewQueue_[static_cast<size_t>(w)] = { std::clamp(midiNote, 0, 127), std::clamp(vel127, 1, 127), true };
+    previewWritePos_.store(next, std::memory_order_release);
 }
 
 void MultiSamplerDevice::stopPreviewNote(int midiNote) noexcept {
-    pendingPreviewNoteOff_.store(std::clamp(midiNote, 0, 127), std::memory_order_release);
+    const int w = previewWritePos_.load(std::memory_order_relaxed);
+    const int next = (w + 1) % kPreviewQueueSize;
+    if (next == previewReadPos_.load(std::memory_order_acquire)) return;
+    previewQueue_[static_cast<size_t>(w)] = { std::clamp(midiNote, 0, 127), 0, false };
+    previewWritePos_.store(next, std::memory_order_release);
+}
+
+std::vector<NativeDeviceBase::FactoryPreset> MultiSamplerDevice::getFactoryPresets() const {
+    return {
+        { "Init MultiSampler", { {"amp_attack", 2.0f}, {"amp_decay", 180.0f}, {"amp_sustain", 1.0f}, {"amp_release", 60.0f}, {"filter_cutoff", 18000.0f} } },
+        { "Warm Key Stack", { {"amp_attack", 4.0f}, {"amp_decay", 420.0f}, {"amp_sustain", 0.75f}, {"amp_release", 280.0f}, {"filter_cutoff", 6200.0f}, {"filter_keytrack", 0.5f} } },
+        { "Pluck Velocity Split", { {"amp_attack", 1.0f}, {"amp_decay", 240.0f}, {"amp_sustain", 0.1f}, {"amp_release", 120.0f}, {"filter_cutoff", 2800.0f}, {"filt_env_amt", 0.55f}, {"vel_to_filter", 0.45f} } },
+        { "Lush Pad Loop", { {"amp_attack", 260.0f}, {"amp_decay", 500.0f}, {"amp_sustain", 0.85f}, {"amp_release", 750.0f}, {"filter_cutoff", 2100.0f}, {"lfo_target", 2.0f}, {"lfo_depth", 0.25f} } },
+        { "Mono Glide Lead", { {"mono_legato", 1.0f}, {"glide_ms", 45.0f}, {"amp_attack", 3.0f}, {"amp_release", 90.0f}, {"filter_cutoff", 4800.0f}, {"filter_drive", 4.5f} } },
+        { "Percussion Round-Robin", { {"rr_mode", 1.0f}, {"amp_attack", 0.5f}, {"amp_release", 40.0f}, {"vel_to_start", 0.15f}, {"vel_to_vol", 0.9f} } }
+    };
+}
+
+void MultiSamplerDevice::loadStarterPreset(int index) {
+    loadPreset(index);
 }
 
 SamplerVoiceParams MultiSamplerDevice::buildBaseVoiceParams() const noexcept {
@@ -494,6 +532,12 @@ SamplerVoiceParams MultiSamplerDevice::buildBaseVoiceParams() const noexcept {
 
     p.velToVol = getParamValue("vel_to_vol", 0.8f);
     p.velToFilter = getParamValue("vel_to_filter", 0.0f);
+    p.velToStart = getParamValue("vel_to_start", 0.0f);
+    p.pitchEnvAmtSt = getParamValue("pitch_env_amt", 0.0f);
+    p.pitchEnvDecayMs = getParamValue("pitch_env_decay", 45.0f);
+    p.warpMode = static_cast<SamplerVoiceParams::WarpMode>(
+        std::clamp(static_cast<int>(std::lround(getParamValue("warp_mode", 0.0f))), 0, 2));
+    p.sourceBpm = std::clamp(getParamValue("source_bpm", 120.0f), 40.0f, 240.0f);
 
     return p;
 }
@@ -508,7 +552,10 @@ void MultiSamplerDevice::triggerZoneNoteOn(const SampleZone& zone,
     const int n = zone.asset->getNumSamples();
     zp.startSample = std::clamp(static_cast<int>(std::lround(zone.startNorm * static_cast<float>(n))), 0, std::max(0, n - 2));
     zp.endSample = std::clamp(static_cast<int>(std::lround(zone.endNorm * static_cast<float>(n))), zp.startSample + 1, n);
-    zp.loopMode = zone.loopEnabled ? SamplerVoiceParams::LoopMode::Forward : SamplerVoiceParams::LoopMode::Off;
+    zp.loopMode = (zone.loopMode > 0)
+        ? static_cast<SamplerVoiceParams::LoopMode>(std::clamp(zone.loopMode, 0, 2))
+        : (zone.loopEnabled ? SamplerVoiceParams::LoopMode::Forward : SamplerVoiceParams::LoopMode::Off);
+    zp.loopCrossfadeSamples = static_cast<int>(zone.loopCrossfadeMs * 0.001 * zone.asset->sampleRate);
     zp.loopStartSample = std::clamp(static_cast<int>(std::lround(zone.loopStartNorm * static_cast<float>(n))), zp.startSample, zp.endSample - 1);
     zp.loopEndSample = std::clamp(static_cast<int>(std::lround(zone.loopEndNorm * static_cast<float>(n))), zp.loopStartSample + 1, zp.endSample);
     zp.reverse = zone.reverse;
@@ -520,7 +567,7 @@ void MultiSamplerDevice::triggerZoneNoteOn(const SampleZone& zone,
                           + static_cast<float>(zone.transposeSt)
                           + zone.detuneCt * 0.01f;
 
-    voiceCore_.noteOn(zone.asset.get(), midiNote, adjustedVel, zp, 0, false, finePitch);
+    voiceCore_.noteOn(zone.asset.get(), midiNote, adjustedVel, zp, zone.chokeGroup, false, finePitch);
     lastTriggeredZoneId_.store(zone.id, std::memory_order_relaxed);
 }
 
@@ -569,15 +616,18 @@ void MultiSamplerDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
         triggerZoneNoteOn(snapZones[static_cast<size_t>(chosenIdx)], note, velNorm, baseParams);
     };
 
-    // Lock-free UI audition triggers
-    const int previewOn = pendingPreviewNoteOn_.exchange(-1, std::memory_order_acq_rel);
-    if (previewOn >= 0 && previewOn <= 127) {
-        const int previewVel = std::clamp(pendingPreviewVel_.load(std::memory_order_relaxed), 1, 127);
-        handleNoteOn(previewOn, previewVel);
-    }
-    const int previewOff = pendingPreviewNoteOff_.exchange(-1, std::memory_order_acq_rel);
-    if (previewOff >= 0 && previewOff <= 127) {
-        voiceCore_.noteOff(previewOff, baseParams);
+    // Lock-free 32-event SPSC UI audition triggers
+    while (true) {
+        const int r = previewReadPos_.load(std::memory_order_relaxed);
+        const int w = previewWritePos_.load(std::memory_order_acquire);
+        if (r == w) break;
+        const auto ev = previewQueue_[static_cast<size_t>(r)];
+        previewReadPos_.store((r + 1) % kPreviewQueueSize, std::memory_order_release);
+        if (ev.isNoteOn) {
+            handleNoteOn(ev.midiNote, ev.vel127);
+        } else {
+            voiceCore_.noteOff(ev.midiNote, baseParams);
+        }
     }
 
     int cursor = 0;
@@ -729,6 +779,152 @@ void MultiSamplerDevice::setStateInformation(const void* data, int sizeInBytes) 
                     }
                 });
             });
+    }
+}
+
+bool MultiSamplerDevice::loadSfzFile(const juce::File& sfzFile) {
+    if (!sfzFile.existsAsFile()) return false;
+    const juce::String text = sfzFile.loadFileAsString();
+    if (text.isEmpty()) return false;
+
+    const auto baseDir = sfzFile.getParentDirectory();
+    clearZones();
+
+    auto parseNoteVal = [](const juce::String& s, int fallback) -> int {
+        const juce::String t = s.trim().toLowerCase();
+        if (t.isEmpty()) return fallback;
+        if (t.containsOnly("-0123456789")) return std::clamp(t.getIntValue(), 0, 127);
+        static constexpr const char* kNotes[12] = {"c","c#","d","d#","e","f","f#","g","g#","a","a#","b"};
+        juce::String notePart;
+        int idx = 0;
+        if (t.length() >= 1) { notePart += t[0]; idx = 1; }
+        if (idx < t.length() && (t[idx] == '#' || t[idx] == 'b')) { notePart += t[idx]; ++idx; }
+        int pc = -1;
+        if (notePart == "db") pc = 1; else if (notePart == "eb") pc = 3;
+        else if (notePart == "gb") pc = 6; else if (notePart == "ab") pc = 8;
+        else if (notePart == "bb") pc = 10;
+        else {
+            for (int k = 0; k < 12; ++k) if (notePart == kNotes[k]) { pc = k; break; }
+        }
+        if (pc < 0) return fallback;
+        const int oct = t.substring(idx).getIntValue();
+        return std::clamp((oct + 1) * 12 + pc, 0, 127);
+    };
+
+    SampleZone groupDefaults;
+    SampleZone curZone;
+    bool inRegion = false;
+    int loadedCount = 0;
+
+    auto commitRegion = [&]() {
+        if (!inRegion || curZone.filePath.empty()) return;
+        juce::File wav = baseDir.getChildFile(juce::String(curZone.filePath).replaceCharacter('\\', '/'));
+        if (!wav.existsAsFile()) wav = juce::File(curZone.filePath);
+        if (!wav.existsAsFile()) return;
+        if (auto asset = SampleAsset::loadFromFile(wav, wav.getFullPathName().toStdString())) {
+            curZone.asset = std::move(asset);
+            curZone.filePath = wav.getFullPathName().toStdString();
+            curZone.displayName = wav.getFileNameWithoutExtension().toStdString();
+            addZone(curZone);
+            ++loadedCount;
+        }
+    };
+
+    juce::StringArray lines;
+    lines.addLines(text);
+    for (auto rawLine : lines) {
+        const int cmt = rawLine.indexOf("//");
+        if (cmt >= 0) rawLine = rawLine.substring(0, cmt);
+        rawLine = rawLine.trim();
+        if (rawLine.isEmpty()) continue;
+
+        if (rawLine.containsIgnoreCase("<group>")) {
+            commitRegion();
+            inRegion = false;
+            groupDefaults = SampleZone{};
+        }
+        if (rawLine.containsIgnoreCase("<region>")) {
+            commitRegion();
+            curZone = groupDefaults;
+            inRegion = true;
+        }
+
+        // Parse key=value tokens (handling spaces inside sample= path)
+        SampleZone& target = inRegion ? curZone : groupDefaults;
+        const int sampleIdx = rawLine.indexOfIgnoreCase("sample=");
+        if (sampleIdx >= 0) {
+            juce::String rest = rawLine.substring(sampleIdx + 7).trim();
+            target.filePath = rest.toStdString();
+            rawLine = rawLine.substring(0, sampleIdx).trim();
+        }
+        juce::StringArray toks;
+        toks.addTokens(rawLine, " \t", "\"");
+        for (const auto& tok : toks) {
+            const int eq = tok.indexOfChar('=');
+            if (eq <= 0) continue;
+            const juce::String k = tok.substring(0, eq).toLowerCase();
+            const juce::String v = tok.substring(eq + 1);
+            if (k == "lokey") target.lowKey = parseNoteVal(v, target.lowKey);
+            else if (k == "hikey") target.highKey = parseNoteVal(v, target.highKey);
+            else if (k == "pitch_keycenter") target.rootKey = parseNoteVal(v, target.rootKey);
+            else if (k == "key") {
+                const int n = parseNoteVal(v, 60);
+                target.lowKey = target.highKey = target.rootKey = n;
+            }
+            else if (k == "lovel") target.lowVel = std::clamp(v.getIntValue(), 1, 127);
+            else if (k == "hivel") target.highVel = std::clamp(v.getIntValue(), 1, 127);
+            else if (k == "volume") target.gainDb = std::clamp(v.getFloatValue(), -24.0f, 12.0f);
+            else if (k == "pan") target.pan = std::clamp(v.getFloatValue() * 0.01f, -1.0f, 1.0f);
+            else if (k == "loop_mode") {
+                if (v.containsIgnoreCase("ping")) { target.loopEnabled = true; target.loopMode = 2; }
+                else if (v.containsIgnoreCase("loop")) { target.loopEnabled = true; target.loopMode = 1; }
+                else { target.loopEnabled = false; target.loopMode = 0; }
+            }
+            else if (k == "tune") target.detuneCt = std::clamp(v.getFloatValue(), -100.0f, 100.0f);
+            else if (k == "transpose") target.transposeSt = std::clamp(v.getIntValue(), -48, 48);
+            else if (k == "group" || k == "off_by") target.chokeGroup = std::clamp(v.getIntValue(), 0, 16);
+            else if (k == "seq_position") target.seqPosition = std::max(1, v.getIntValue());
+            else if (k == "seq_length") target.seqLength = std::max(1, v.getIntValue());
+            else if (k == "trigger") target.releaseTrigger = v.containsIgnoreCase("release");
+            else if (k == "xfin_lovel") target.velFadeLow = std::clamp(v.getIntValue(), 0, 127);
+            else if (k == "xfout_hivel") target.velFadeHigh = std::clamp(v.getIntValue(), 0, 127);
+            else if (k == "xfin_lokey") target.keyFadeLow = parseNoteVal(v, 0);
+            else if (k == "xfout_hikey") target.keyFadeHigh = parseNoteVal(v, 0);
+        }
+    }
+    commitRegion();
+    return loadedCount > 0;
+}
+
+bool MultiSamplerDevice::loadKitManifest(const juce::File& jsonFile) {
+    if (!jsonFile.existsAsFile()) return false;
+    try {
+        const auto root = nlohmann::json::parse(jsonFile.loadFileAsString().toStdString());
+        if (!root.contains("zones") || !root["zones"].is_array()) return false;
+        clearZones();
+        int loadedCount = 0;
+        for (const auto& zj : root["zones"]) {
+            const std::string sp = zj.value("samplePath", "");
+            juce::File wav(sp);
+            if (!wav.existsAsFile()) continue;
+            if (auto asset = SampleAsset::loadFromFile(wav, sp)) {
+                SampleZone z;
+                z.asset = std::move(asset);
+                z.filePath = sp;
+                z.displayName = wav.getFileNameWithoutExtension().toStdString();
+                z.rootKey = std::clamp(zj.value("rootNote", 60), 0, 127);
+                z.lowKey  = std::clamp(zj.value("lowNote", 0), 0, 127);
+                z.highKey = std::clamp(zj.value("highNote", 127), 0, 127);
+                z.lowVel  = std::clamp(zj.value("lowVel", 1), 1, 127);
+                z.highVel = std::clamp(zj.value("highVel", 127), 1, 127);
+                z.gainDb  = std::clamp(zj.value("gainDb", 0.0f), -24.0f, 12.0f);
+                addZone(std::move(z));
+                ++loadedCount;
+            }
+        }
+        return loadedCount > 0;
+    } catch (...) {
+        return false;
     }
 }
 

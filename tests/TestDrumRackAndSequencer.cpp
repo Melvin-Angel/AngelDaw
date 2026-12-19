@@ -1,6 +1,7 @@
 #include "../src/audio/AudioGraphBuilder.h"
 #include "../src/audio/dsp/StockDevices.h"
 #include "../src/model/DrumRackModel.h"
+#include "../src/model/GroovePool.h"
 #include "../src/model/ProjectModel.h"
 #include "../src/model/ProjectSerializer.h"
 
@@ -150,6 +151,27 @@ void testControllerPadAutoMapping() {
     std::cout << "[PASS] DrumRack MIDI controller pad auto-mapping\n";
 }
 
+void testPhase4EuclideanAndGrooveExtraction() {
+    MidiClip clip;
+    clip.lengthBeats = 4.0;
+    DrumPatternOps::generateEuclideanRow(clip, 36, 5, 16, 0, 0.25, 0.9f);
+    if (clip.notes.size() != 5) {
+        std::cerr << "FAIL: Euclidean(5,16) expected 5 notes, got " << clip.notes.size() << "\n";
+        std::exit(1);
+    }
+    const GrooveTemplate extracted = GroovePool::extractGrooveFromTransients(
+        "TestBreak", { 0.0, 0.29, 0.5, 0.79, 1.0 }, { 1.1f, 0.7f, 1.0f, 0.75f, 1.05f }, 0.25);
+    if (extracted.defaultSwingPercent < 30.0f) {
+        std::cerr << "FAIL: Expected swing > 30% from delayed offbeats, got " << extracted.defaultSwingPercent << "\n";
+        std::exit(1);
+    }
+    if (extracted.accentOdd <= extracted.accentEven) {
+        std::cerr << "FAIL: Expected odd accent > even accent\n";
+        std::exit(1);
+    }
+    std::cout << "[PASS] Phase 4 Euclidean generator & Groove extraction\n";
+}
+
 } // namespace
 
 int main() {
@@ -157,5 +179,6 @@ int main() {
     testPerRowFxIsolationAndRackSumming();
     testDrumRackSerializationRoundTrip();
     testControllerPadAutoMapping();
+    testPhase4EuclideanAndGrooveExtraction();
     return 0;
 }

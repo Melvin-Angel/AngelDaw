@@ -833,15 +833,21 @@ void FxChainPanel::loadFxRackOnTrack(const FxRackPreset& rack, const std::string
 
     if (onBeforeEdit) onBeforeEdit("Load FX Rack");
     if (!append) {
+        // Preserve any existing instrument slot(s) at the start of the chain when replacing FX
+        std::vector<PluginSlotModel> keptInstruments;
         for (const auto& old : trk->pluginSlots) {
-            audioEngine_.getPluginHost().removeSlotInstance(old.slotId);
+            if (old.isInstrument) {
+                keptInstruments.push_back(old);
+            } else {
+                audioEngine_.getPluginHost().removeSlotInstance(old.slotId);
+            }
         }
         for (const auto& oldGrp : trk->deviceGroups) {
             for (const auto& child : oldGrp.childDevices) {
                 audioEngine_.getPluginHost().removeSlotInstance(child.slotId);
             }
         }
-        trk->pluginSlots.clear();
+        trk->pluginSlots = std::move(keptInstruments);
         trk->deviceGroups.clear();
         if (!rack.slots.empty() || rack.deviceGroups.empty()) {
             trk->utility = rack.utility;
@@ -849,8 +855,39 @@ void FxChainPanel::loadFxRackOnTrack(const FxRackPreset& rack, const std::string
         }
     }
 
-    for (const auto& s : rack.slots) {
-        trk->pluginSlots.push_back(instantiateClonedSlot(s));
+    // Wrap flat rack.slots into a chainable DeviceGroupModel container so multiple racks can be chained sequentially
+    if (!rack.slots.empty()) {
+        DeviceGroupModel container;
+        container.id = ProjectModel::generateId("grp");
+        container.name = rack.name.empty() ? "FX Rack" : rack.name;
+        container.isInstrumentRack = rack.hasInstrument();
+        container.insertIndex = -1;
+        container.macrosVisible = true;
+        container.visibleMacroCount = std::clamp(static_cast<int>(rack.macros.size()), 4, 8);
+        container.childDevices.reserve(rack.slots.size());
+        for (const auto& s : rack.slots) {
+            container.childDevices.push_back(instantiateClonedSlot(s));
+        }
+        for (size_t mi = 0; mi < rack.macros.size(); ++mi) {
+            const auto& sm = rack.macros[mi];
+            MacroKnobModel mk;
+            mk.id = "macro_" + std::to_string(mi + 1);
+            mk.name = sm.name;
+            mk.normalizedValue = std::clamp(sm.value, 0.0f, 1.0f);
+            for (const auto& mp : sm.mappings) {
+                if (mp.slotIndex >= 0 && static_cast<size_t>(mp.slotIndex) < container.childDevices.size()) {
+                    MacroMapping mm;
+                    mm.targetDeviceId = container.childDevices[static_cast<size_t>(mp.slotIndex)].slotId;
+                    mm.paramIndex = mp.paramIndex;
+                    mm.minNormalized = mp.minVal;
+                    mm.maxNormalized = mp.maxVal;
+                    mk.mappings.push_back(std::move(mm));
+                }
+            }
+            container.macros.push_back(std::move(mk));
+        }
+        container.ensureDefaultMacros();
+        trk->deviceGroups.push_back(std::move(container));
     }
 
     for (const auto& srcGrp : rack.deviceGroups) {
@@ -1612,19 +1649,59 @@ void FxChainPanel::showAddPluginMenu(juce::Point<int> screenPos) {
     if (discovered.empty()) {
         menu.addItem(1, "No plugins scanned yet (Scan in FX Browser or Settings)", false, false);
     } else {
-        juce::PopupMenu defaultsSub;
-        juce::PopupMenu othersSub;
+        std::map<std::string, juce::PopupMenu> nativeCats;
+        std::map<std::string, juce::PopupMenu> thirdPartyVendors;
+        juce::PopupMenu instrumentRacksSub;
+
         for (size_t i = 0; i < discovered.size(); ++i) {
             const auto& d = discovered[i];
-            const juce::String label = juce::String(d.name) + " (" + juce::String(d.format) + ")";
-            if (d.isBundledDefault) {
-                defaultsSub.addItem(static_cast<int>(i + 1), label);
+            const int itemId = static_cast<int>(i + 1);
+            if (d.format == "Native" || d.id == "builtin:drum_rack") {
+                const std::string cat = d.isInstrument
+                    ? "Instruments"
+                    : (d.juceDesc.category.isNotEmpty() ? d.juceDesc.category.toStdString() : "Utility");
+                nativeCats[cat].addItem(itemId, d.name);
             } else {
-                othersSub.addItem(static_cast<int>(i + 1), label);
+                const std::string vendor = d.manufacturer.empty() ? "Third-Party" : d.manufacturer;
+                const juce::String label = juce::String(d.name) + " (" + juce::String(d.format) + ")";
+                if (d.isInstrument) {
+                    nativeCats["Instruments"].addItem(itemId, label);
+                } else {
+                    thirdPartyVendors[vendor].addItem(itemId, label);
+                }
             }
         }
-        menu.addSubMenu("Default Plugins", defaultsSub, true);
-        menu.addSubMenu("All Plugins", othersSub, true);
+
+        // Preferred top-to-bottom ordering matching producer workflow
+        static const char* kCatOrder[] = {
+            "Instruments", "MIDI FX", "Dynamics", "EQ & Filter",
+            "Distortion", "Space & Delay", "Modulation",
+            "Creative & Lo-Fi", "Vocal & Pitch", "Utility"
+        };
+        bool addedSepAfterTop = false;
+        for (const char* cat : kCatOrder) {
+            auto it = nativeCats.find(cat);
+            if (it != nativeCats.end() && it->second.getNumItems() > 0) {
+                menu.addSubMenu(cat, it->second, true);
+                nativeCats.erase(it);
+                if (!addedSepAfterTop && std::string(cat) == "MIDI FX") {
+                    menu.addSeparator();
+                    addedSepAfterTop = true;
+                }
+            }
+        }
+        for (auto& [cat, sub] : nativeCats) {
+            if (sub.getNumItems() > 0) menu.addSubMenu(cat, sub, true);
+        }
+
+        if (!thirdPartyVendors.empty()) {
+            menu.addSeparator();
+            juce::PopupMenu tpRoot;
+            for (auto& [vendor, sub] : thirdPartyVendors) {
+                tpRoot.addSubMenu(vendor, sub, true);
+            }
+            menu.addSubMenu("Third-Party (VST3 / CLAP)", tpRoot, true);
+        }
     }
 
     juce::Component::SafePointer<FxChainPanel> safeThis(this);
@@ -1740,7 +1817,7 @@ void FxChainPanel::itemDropped(const SourceDetails& dragSourceDetails) {
     if (desc.startsWith("rack:")) {
         const auto rackName = desc.fromFirstOccurrenceOf("rack:", false, false).toStdString();
         if (!rackName.empty()) {
-            loadFxRackByName(rackName, selectedTrackId_, false);
+            loadFxRackByName(rackName, selectedTrackId_, true);
         }
         return;
     }

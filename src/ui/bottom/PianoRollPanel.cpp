@@ -820,6 +820,9 @@ void PianoRollPanel::showToolsMenu() {
     menu.addItem(13, "Humanize Timing & Vel  Alt+R");
     menu.addItem(14, "Quantize to Grid  Ctrl+Q");
     menu.addItem(15, "Quantize with Active Groove");
+    menu.addSeparator();
+    menu.addItem(16, "Trap Roll 4x (Velocity Ramp)");
+    menu.addItem(17, "Trap Roll 6x (Triplet Pitch Drop)");
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(toolsBtn_), [this](int res) {
         switch (res) {
@@ -836,6 +839,8 @@ void PianoRollPanel::showToolsMenu() {
             case 11: applyTransform("Flip Horizontal", [this](MidiClip& mc) { PianoRollTransforms::flipHorizontal(mc.notes, selectedNoteIds_); }); break;
             case 12: applyTransform("Flip Vertical", [this](MidiClip& mc) { PianoRollTransforms::flipVertical(mc.notes, selectedNoteIds_, project_.projectKey, scaleLockEnabled_); }); break;
             case 13: applyTransform("Humanize", [this](MidiClip& mc) { PianoRollTransforms::humanizeNotes(mc.notes, selectedNoteIds_, 0.03, 0.08f, static_cast<uint32_t>(juce::Time::currentTimeMillis())); }); break;
+            case 16: applyTransform("Trap Roll 4x", [this](MidiClip& mc) { PianoRollTransforms::generateTrapRoll(mc.notes, selectedNoteIds_, 4, 0.42f, 1.0f, 0); }); break;
+            case 17: applyTransform("Trap Roll 6x Drop", [this](MidiClip& mc) { PianoRollTransforms::generateTrapRoll(mc.notes, selectedNoteIds_, 6, 0.95f, 0.48f, -1); }); break;
             case 14: applyTransform("Quantize", [this](MidiClip& mc) { PianoRollTransforms::quantizeNotes(mc.notes, selectedNoteIds_, getEffectiveGridBeats(), 1.0f); }); break;
             case 15: applyTransform("Quantize with Groove", [this](MidiClip& mc) {
                 PianoRollTransforms::quantizeNotes(mc.notes, selectedNoteIds_, getEffectiveGridBeats(), 1.0f);
@@ -1374,67 +1379,68 @@ void PianoRollPanel::resized() {
     auto row1 = full.removeFromTop(22);
     full.removeFromTop(2);
     auto row2 = full.removeFromTop(22);
-    full.removeFromTop(2);
-    auto row3 = full.removeFromTop(22);
 
-    titleLabel_.setBounds(row1.removeFromLeft(155));
+    // Row 1: Core Editing Tools, Chord/Tools/Grid, Ghost/ScaleLock/PopOut
+    titleLabel_.setBounds(row1.removeFromLeft(122));
     popOutBtn_.setBounds(row1.removeFromRight(22));
     row1.removeFromRight(4);
     scaleLockBtn_.setBounds(row1.removeFromRight(28));
     row1.removeFromRight(3);
     ghostBtn_.setBounds(row1.removeFromRight(46));
-    row1.removeFromRight(3);
-    slideBtn_.setBounds(row1.removeFromRight(28));
     row1.removeFromRight(6);
 
-    auto placeTool = [&](juce::TextButton& b, int w) {
+    auto placeTool = [&](juce::Component& b, int w) {
         b.setBounds(row1.removeFromLeft(w));
         row1.removeFromLeft(2);
     };
     placeTool(drawBtn_, 40);
-    placeTool(paintBtn_, 44);
-    placeTool(sliceBtn_, 40);
-    placeTool(delBtn_, 34);
     placeTool(selBtn_, 34);
-    placeTool(muteBtn_, 40);
-    placeTool(scrubBtn_, 44);
+    placeTool(sliceBtn_, 40);
+    placeTool(slideBtn_, 34);
+    row1.removeFromLeft(4);
+    chordCombo_.setBounds(row1.removeFromLeft(88));
+    row1.removeFromLeft(4);
+    toolsBtn_.setBounds(row1.removeFromLeft(50));
+    row1.removeFromLeft(4);
+    gridCombo_.setBounds(row1.removeFromLeft(66));
 
-    chordCombo_.setBounds(row2.removeFromLeft(90));
-    row2.removeFromLeft(4);
-    toolsBtn_.setBounds(row2.removeFromLeft(54));
-    row2.removeFromLeft(6);
-    gridCombo_.setBounds(row2.removeFromLeft(68));
-    row2.removeFromLeft(6);
-    zoomHOutBtn_.setBounds(row2.removeFromLeft(26));
-    zoomHInBtn_.setBounds(row2.removeFromLeft(26));
-    zoomVOutBtn_.setBounds(row2.removeFromLeft(26));
-    zoomVInBtn_.setBounds(row2.removeFromLeft(26));
+    // Hide redundant tool/zoom buttons (still reachable via hotkeys B/D/T/Y & scroll-wheel zoom)
+    paintBtn_.setVisible(false);
+    delBtn_.setVisible(false);
+    muteBtn_.setVisible(false);
+    scrubBtn_.setVisible(false);
+    zoomHOutBtn_.setVisible(false);
+    zoomHInBtn_.setVisible(false);
+    zoomVOutBtn_.setVisible(false);
+    zoomVInBtn_.setVisible(false);
 
-    scopeBtn_.setBounds(row2.removeFromRight(66));
-    row2.removeFromRight(4);
-    scaleAdherenceBtn_.setBounds(row2.removeFromRight(98));
-    row2.removeFromRight(4);
-    scaleModeCombo_.setBounds(row2.removeFromRight(104));
-    row2.removeFromRight(4);
-    grooveCombo_.setBounds(row2.removeFromRight(106));
-
+    // Row 2: Unified Scale & Performance Strip (compact, non-crowded)
     auto placePerf = [](juce::Rectangle<int>& area, juce::Component& component, int width) {
         component.setBounds(area.removeFromLeft(width).reduced(1, 0));
         area.removeFromLeft(2);
     };
-    placePerf(row3, scaleMapBtn_, 58);
-    placePerf(row3, followProjectKeyBtn_, 72);
-    placePerf(row3, customRootCombo_, 54);
-    placePerf(row3, customScaleCombo_, 94);
-    placePerf(row3, whiteKeyMapBtn_, 76);
-    placePerf(row3, blackKeyModeCombo_, 83);
-    placePerf(row3, chordModeBtn_, 56);
-    placePerf(row3, performanceChordShapeCombo_, 68);
-    placePerf(row3, performanceVoicingCombo_, 75);
-    placePerf(row3, padChordsBtn_, 76);
-    placePerf(row3, performanceStrumSlider_, 82);
-    placePerf(row3, performanceHumanizeSlider_, 88);
-    placePerf(row3, recordExpandedChordsBtn_, 82);
+    placePerf(row2, scaleMapBtn_, 56);
+    placePerf(row2, followProjectKeyBtn_, 68);
+    placePerf(row2, customRootCombo_, 52);
+    placePerf(row2, customScaleCombo_, 92);
+    placePerf(row2, chordModeBtn_, 54);
+    placePerf(row2, performanceChordShapeCombo_, 68);
+    placePerf(row2, padChordsBtn_, 74);
+
+    scopeBtn_.setBounds(row2.removeFromRight(60));
+    row2.removeFromRight(4);
+    scaleModeCombo_.setBounds(row2.removeFromRight(98));
+    row2.removeFromRight(4);
+    grooveCombo_.setBounds(row2.removeFromRight(100));
+
+    // Hide secondary/redundant performance controls to keep toolbar clean & spacious
+    scaleAdherenceBtn_.setVisible(false);
+    whiteKeyMapBtn_.setVisible(false);
+    blackKeyModeCombo_.setVisible(false);
+    performanceVoicingCombo_.setVisible(false);
+    performanceStrumSlider_.setVisible(false);
+    performanceHumanizeSlider_.setVisible(false);
+    recordExpandedChordsBtn_.setVisible(false);
 
     const int velTop = getHeight() - kControlLaneHeight - kScrollBarSize;
     lanePropertyCombo_.setBounds(6, velTop + 4, kQuickPanelWidth + kKeyboardWidth - 10, 22);

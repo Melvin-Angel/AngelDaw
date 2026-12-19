@@ -122,15 +122,43 @@ std::shared_ptr<const juce::AudioBuffer<float>> AudioClipCache::getRawBuffer(
     double sr = 44100.0;
 
     if (file.existsAsFile()) {
-        std::unique_ptr<juce::AudioFormatReader> reader(formatManager_.createReaderFor(file));
+        // Read the entire file into RAM first so FUSE/cloud mounts (e.g. ExpanDrive / Google Drive)
+        // cannot produce partial/short reads that misalign 24-bit/32-bit sample frames into static.
+        std::unique_ptr<juce::AudioFormatReader> reader;
+        juce::MemoryBlock fileBytes;
+        const int64_t fileSize = file.getSize();
+        if (fileSize > 0 && fileSize <= 256 * 1024 * 1024 && file.loadFileAsData(fileBytes) && fileBytes.getSize() > 0) {
+            auto memStream = std::make_unique<juce::MemoryInputStream>(fileBytes.getData(), fileBytes.getSize(), true);
+            reader.reset(formatManager_.createReaderFor(std::move(memStream)));
+        }
+        if (!reader) {
+            reader.reset(formatManager_.createReaderFor(file));
+        }
+
         if (reader && reader->lengthInSamples > 0) {
             const int numSamples = static_cast<int>(std::min<int64_t>(reader->lengthInSamples, 44100 * 600));
             const int ch = std::clamp(static_cast<int>(reader->numChannels), 1, 2);
             auto buf = std::make_shared<juce::AudioBuffer<float>>(2, numSamples);
             buf->clear();
-            reader->read(buf.get(), 0, numSamples, 0, true, ch > 1);
+
+            // Read in bounded 65536-sample chunks for codec stability
+            constexpr int kChunkSize = 65536;
+            int offset = 0;
+            while (offset < numSamples) {
+                const int n = std::min(kChunkSize, numSamples - offset);
+                if (!reader->read(buf.get(), offset, n, offset, true, ch > 1)) {
+                    break;
+                }
+                offset += n;
+            }
             if (ch == 1) {
                 buf->copyFrom(1, 0, *buf, 0, 0, numSamples);
+            }
+            for (int c = 0; c < buf->getNumChannels(); ++c) {
+                float* ptr = buf->getWritePointer(c);
+                for (int i = 0; i < numSamples; ++i) {
+                    if (!std::isfinite(ptr[i])) ptr[i] = 0.0f;
+                }
             }
             sr = reader->sampleRate;
             loaded = std::move(buf);
@@ -213,7 +241,7 @@ std::shared_ptr<const juce::AudioBuffer<float>> AudioClipCache::getWarpedBufferF
     if (!raw) return nullptr;
 
     const double effBpm = clip.warped ? projectBpm : clip.sourceBpm;
-    const int effPitch = clip.warped ? clip.pitchSemitones : 0;
+    const int effPitch = clip.pitchSemitones;
     const uint64_t wmHash = hashWarpMarkers(clip.warpMarkers);
     const uint64_t segHash = hashSegments(clip);
     const bool hasTuning = clip.tuning.enabled && !clip.tuning.blobs.empty();
@@ -235,6 +263,7 @@ std::shared_ptr<const juce::AudioBuffer<float>> AudioClipCache::getWarpedBufferF
     }
 
     const std::string key = clip.relativeFilePath
+        + "|" + std::to_string(clip.warped ? 1 : 0)
         + "|" + std::to_string(static_cast<int>(std::round(effBpm * 10.0)))
         + "|t" + std::to_string(tuneHash)
         + "|" + std::to_string(static_cast<int>(std::round(clip.sourceBpm * 10.0)))
@@ -263,7 +292,10 @@ std::shared_ptr<const juce::AudioBuffer<float>> AudioClipCache::getWarpedBufferF
         [](const WarpMarker& m) { return !m.isAutoDetected; });
 
     std::shared_ptr<juce::AudioBuffer<float>> baseBuf;
-    if (!clip.warped || (!hasManualWarpMarkers && std::abs(effBpm - clip.sourceBpm) < 0.05 && effPitch == 0 && std::abs(srcSr - targetSampleRate) < 1.0)) {
+    const bool needsResample = std::abs(srcSr - targetSampleRate) >= 1.0;
+    const bool needsTempoChange = clip.warped && std::abs(effBpm - clip.sourceBpm) >= 0.05;
+    const bool needsWarpOrPitch = hasManualWarpMarkers || needsTempoChange || effPitch != 0 || needsResample;
+    if (!needsWarpOrPitch) {
         if (!clip.reversed && clip.segments.empty()) {
             std::lock_guard<std::mutex> lock(mutex_);
             warpedCache_[key] = raw;
@@ -276,7 +308,7 @@ std::shared_ptr<const juce::AudioBuffer<float>> AudioClipCache::getWarpedBufferF
         baseBuf = std::make_shared<juce::AudioBuffer<float>>(2, 1);
         warp.processOffline(*raw, *baseBuf, srcSr, targetSampleRate,
                             clip.sourceBpm, effBpm, effPitch, clip.warpMode,
-                            clip.warpMarkers);
+                            clip.warped ? clip.warpMarkers : std::vector<WarpMarker>{});
     }
 
     std::shared_ptr<juce::AudioBuffer<float>> resultBuf;

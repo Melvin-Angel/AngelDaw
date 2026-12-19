@@ -452,6 +452,7 @@ void ProjectModel::applyClipEdit(const std::vector<std::string>& clipIds, const 
     for (auto& t : tracks) {
         for (auto& c : t.audioClips) {
             if (!matchesAudio(c)) continue;
+            if (patch.setWarped) c.warped = patch.warped;
             if (patch.setWarpMode) c.warpMode = patch.warpMode;
             if (patch.setScaleAdherence) c.scaleAdherenceEnabled = patch.scaleAdherenceEnabled;
             if (patch.setDetectedKey) {
@@ -1147,6 +1148,85 @@ double ProjectModel::sampleToBeat(int64_t sample, double sampleRate) const noexc
         beat += kStep;
     }
     return beat;
+}
+
+void ProjectModel::resolveTrackClipOverlaps(TrackModel& track, const std::string& priorityClipId) {
+    constexpr double kEps = 1e-4;
+    constexpr double kMinLen = 0.0625;
+
+    auto resolveList = [&](auto& clipVec) {
+        double pStart = 0.0, pEnd = 0.0;
+        bool found = false;
+        for (const auto& c : clipVec) {
+            if (c.id == priorityClipId) {
+                pStart = c.startBeat;
+                pEnd = c.startBeat + c.lengthBeats;
+                found = true;
+                break;
+            }
+        }
+        if (!found || pEnd <= pStart + kEps) return;
+
+        using ClipT = typename std::decay_t<decltype(clipVec)>::value_type;
+        std::vector<ClipT> next;
+        next.reserve(clipVec.size() + 2);
+
+        for (auto& c : clipVec) {
+            if (c.id == priorityClipId) {
+                next.push_back(std::move(c));
+                continue;
+            }
+            const double cStart = c.startBeat;
+            const double cEnd = c.startBeat + c.lengthBeats;
+
+            // Disjoint -> keep unchanged
+            if (cEnd <= pStart + kEps || cStart >= pEnd - kEps) {
+                next.push_back(std::move(c));
+                continue;
+            }
+
+            // Completely covered -> drop
+            if (cStart >= pStart - kEps && cEnd <= pEnd + kEps) {
+                continue;
+            }
+
+            // Straddling -> split into left and right halves around [pStart, pEnd]
+            if (cStart < pStart - kEps && cEnd > pEnd + kEps) {
+                ClipT left = c;
+                left.lengthBeats = pStart - cStart;
+
+                ClipT right = std::move(c);
+                right.id = generateId("clip");
+                const double rightShift = pEnd - cStart;
+                right.startBeat = pEnd;
+                right.lengthBeats = cEnd - pEnd;
+                right.offsetBeats += rightShift;
+
+                if (left.lengthBeats >= kMinLen) next.push_back(std::move(left));
+                if (right.lengthBeats >= kMinLen) next.push_back(std::move(right));
+                continue;
+            }
+
+            // Overlaps left side of priority clip -> trim right edge
+            if (cStart < pStart - kEps) {
+                c.lengthBeats = pStart - cStart;
+                if (c.lengthBeats >= kMinLen) next.push_back(std::move(c));
+                continue;
+            }
+
+            // Overlaps right side of priority clip -> trim left edge & advance offset
+            const double trimAmount = pEnd - cStart;
+            c.startBeat = pEnd;
+            c.lengthBeats = cEnd - pEnd;
+            c.offsetBeats += trimAmount;
+            if (c.lengthBeats >= kMinLen) next.push_back(std::move(c));
+        }
+
+        clipVec = std::move(next);
+    };
+
+    resolveList(track.audioClips);
+    resolveList(track.midiClips);
 }
 
 } // namespace angeldaw

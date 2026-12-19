@@ -137,6 +137,25 @@ juce::AudioProcessorValueTreeState::ParameterLayout AngelBassDevice::createParam
         juce::ParameterID{"mod_lfo_shape", 1}, "Mod LFO Shape",
         juce::StringArray{"Sine", "Triangle", "Saw Down", "Sample & Hold"}, 0));
 
+    // Phase 3: Split-band drive, output clipper, phase-lock toggle & MSEG wobble
+    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"split_band_drive", 1}, "Split-Band Drive", false));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"clipper_ceiling_db", 1}, "Clip Ceiling",
+        juce::NormalisableRange<float>(-6.0f, 0.0f, 0.1f), 0.0f));
+    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"phase_lock_attack", 1}, "Phase Lock", true));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"mseg_depth", 1}, "MSEG Depth", pctRange, 0.0f));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"mseg_rate", 1}, "MSEG Rate",
+        juce::NormalisableRange<float>(0.1f, 16.0f, 0.05f, 0.45f), 2.0f));
+    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"mseg_sync", 1}, "MSEG Sync", true));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{"mseg_mode", 1}, "MSEG Mode",
+        juce::StringArray{"One-Shot", "Loop", "Sustain"}, 1));
+
     return layout;
 }
 
@@ -167,6 +186,9 @@ void AngelBassDevice::prepareNative(double sampleRate, int /*maxBlockSize*/) {
     xoverLpR_.prepare(sampleRate);
     reeseLfo_.prepare(sampleRate);
     modLfo_.prepare(sampleRate);
+    mseg_.prepare(sampleRate);
+    driveXoverL_.prepare(sampleRate);
+    driveXoverR_.prepare(sampleRate);
     reeseNotchL_.prepare(sampleRate);
     reeseNotchR_.prepare(sampleRate);
 
@@ -200,6 +222,9 @@ void AngelBassDevice::resetNative() {
     subShelfL_.reset();
     subShelfR_.reset();
     modLfo_.reset(0.0f);
+    mseg_.reset();
+    driveXoverL_.reset();
+    driveXoverR_.reset();
     xoverLpL_.reset();
     xoverLpR_.reset();
     reeseLfo_.reset(0.0f);
@@ -259,19 +284,22 @@ void AngelBassDevice::handleNoteOn(int midiNote, float velocity, float glideMs) 
     velocity_ = std::clamp(velocity, 0.05f, 1.0f);
 
     if (!legato) {
-        // Fresh note attack: trigger phase-locked sub & punch/knock envelopes
+        // Fresh note attack: trigger phase-locked sub & punch/knock envelopes (optional phase-lock)
         currentFreqHz_ = (glideMs > 1.0f && noteActive_) ? currentFreqHz_ : freq;
         noteActive_ = true;
-        subPhase_ = 0.0;
-        subOctPhase_ = 0.0;
-        knockModPhase_ = 0.0;
-        osc3Phase_ = 0.0;
-        osc3ModPhase_ = 0.0;
+        if (getParamValue("phase_lock_attack", 1.0f) >= 0.5f) {
+            subPhase_ = 0.0;
+            subOctPhase_ = 0.0;
+            knockModPhase_ = 0.0;
+            osc3Phase_ = 0.0;
+            osc3ModPhase_ = 0.0;
+            osc2_.reset(0.0f);
+            reeseOsc_.reset(0.0f);
+        }
         pitchEnvLevel_ = 1.0f;
         knockEnvLevel_ = 1.0f;
         osc3EnvLevel_ = 1.0f;
-        osc2_.reset(0.0f);
-        reeseOsc_.reset(0.0f);
+        mseg_.trigger();
         ampEnv_.noteOn();
         fltEnv_.noteOn();
     }
@@ -316,6 +344,115 @@ void AngelBassDevice::mutatePreset(uint32_t seed) {
     nudgeParam("drive", 0.14f);
     nudgeParam("tone", 0.14f);
     nudgeParam("decay", 0.12f);
+}
+
+std::string AngelBassDevice::inspirePreset(uint32_t seed) {
+    uint32_t rng = (seed != 0u) ? seed : (mutateCounter_++ * 2654435761u + 1013904223u);
+    auto next01 = [&rng]() -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<float>(rng & 0x00FFFFFFu) / 16777216.0f;
+    };
+    auto randRange = [&](float lo, float hi) -> float {
+        return lo + next01() * (hi - lo);
+    };
+    auto randInt = [&](int lo, int hi) -> int {
+        return lo + static_cast<int>(next01() * static_cast<float>(hi - lo + 1)) % (hi - lo + 1);
+    };
+    auto setRaw = [&](const juce::String& id, float val) {
+        if (auto* p = getApvts().getParameter(id)) {
+            p->setValueNotifyingHost(p->convertTo0to1(val));
+        }
+    };
+
+    const int archetype = randInt(0, 5);
+    std::string label = "Inspire: Bass";
+
+    setRaw("sub_octave", randInt(0, 1) ? 1.0f : 0.0f);
+    setRaw("sub_boost", randRange(35.0f, 75.0f));
+    setRaw("glide", randRange(12.0f, 85.0f));
+    setRaw("drive_mode", static_cast<float>(randInt(0, 3)));
+    setRaw("filter_mode", static_cast<float>(randInt(0, 3)));
+    setRaw("filter_res", randRange(0.12f, 0.55f));
+    setRaw("flt_env", randRange(20.0f, 78.0f));
+    setRaw("bass_chorus", randRange(0.0f, 45.0f));
+    setRaw("osc2_level", randRange(15.0f, 75.0f));
+    setRaw("osc3_level", randRange(0.0f, 45.0f));
+    setRaw("osc4_level", randRange(0.0f, 55.0f));
+
+    switch (archetype) {
+        case 0: { // Hard / Yeat / Trap 808
+            setRaw("flavor", 0.0f);
+            setRaw("punch", randRange(60.0f, 96.0f));
+            setRaw("decay", randRange(900.0f, 2600.0f));
+            setRaw("drive", randRange(35.0f, 92.0f));
+            setRaw("tone", randRange(650.0f, 3800.0f));
+            setRaw("width", randRange(0.0f, 18.0f));
+            setRaw("reese_motion", 0.0f);
+            label = "Inspire: Dystopian 808";
+            break;
+        }
+        case 1: { // Amapiano / Afrobeats Log Drum
+            setRaw("flavor", 1.0f);
+            setRaw("punch", randRange(72.0f, 98.0f));
+            setRaw("decay", randRange(320.0f, 950.0f));
+            setRaw("drive", randRange(25.0f, 68.0f));
+            setRaw("tone", randRange(900.0f, 3200.0f));
+            setRaw("width", randRange(5.0f, 30.0f));
+            setRaw("reese_motion", 0.0f);
+            label = "Inspire: Log Drum";
+            break;
+        }
+        case 2: { // James Blake / Moog Sub
+            setRaw("flavor", 2.0f);
+            setRaw("punch", randRange(15.0f, 52.0f));
+            setRaw("decay", randRange(1200.0f, 2800.0f));
+            setRaw("drive", randRange(14.0f, 48.0f));
+            setRaw("tone", randRange(320.0f, 1400.0f));
+            setRaw("width", randRange(0.0f, 25.0f));
+            setRaw("reese_motion", randRange(10.0f, 40.0f));
+            label = "Inspire: Analog Sub";
+            break;
+        }
+        case 3: { // 2077 / Astroworld Dark Reese
+            setRaw("flavor", 3.0f);
+            setRaw("punch", randRange(18.0f, 45.0f));
+            setRaw("decay", randRange(1800.0f, 3200.0f));
+            setRaw("drive", randRange(42.0f, 88.0f));
+            setRaw("tone", randRange(950.0f, 3600.0f));
+            setRaw("width", randRange(65.0f, 96.0f));
+            setRaw("reese_motion", randRange(45.0f, 92.0f));
+            setRaw("bass_chorus", randRange(25.0f, 70.0f));
+            label = "Inspire: 2077 Reese";
+            break;
+        }
+        case 4: { // Acid 303 Squelch Bass
+            setRaw("flavor", 2.0f);
+            setRaw("punch", randRange(45.0f, 80.0f));
+            setRaw("decay", randRange(550.0f, 1400.0f));
+            setRaw("drive", randRange(45.0f, 85.0f));
+            setRaw("tone", randRange(800.0f, 2800.0f));
+            setRaw("filter_mode", 3.0f);
+            setRaw("filter_res", randRange(0.55f, 0.78f));
+            setRaw("flt_env", randRange(62.0f, 92.0f));
+            setRaw("width", randRange(0.0f, 20.0f));
+            label = "Inspire: Acid Bass";
+            break;
+        }
+        default: { // Neuro Growl Reese
+            setRaw("flavor", 3.0f);
+            setRaw("punch", randRange(35.0f, 70.0f));
+            setRaw("decay", randRange(1600.0f, 2800.0f));
+            setRaw("drive", randRange(68.0f, 96.0f));
+            setRaw("drive_mode", 3.0f);
+            setRaw("tone", randRange(1400.0f, 4800.0f));
+            setRaw("width", randRange(70.0f, 95.0f));
+            setRaw("reese_motion", randRange(65.0f, 96.0f));
+            label = "Inspire: Neuro Growl";
+            break;
+        }
+    }
+
+    return label;
 }
 
 void AngelBassDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
@@ -592,7 +729,8 @@ void AngelBassDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
             sigR += oct;
         }
 
-        // Selectable Drive Topology
+        // Selectable Drive Topology (with optional Split-Band < 120 Hz Clean Sub preservation)
+        const bool splitBandDrive = getParamValue("split_band_drive", 0.0f) >= 0.5f;
         if (drive01 > 0.001f) {
             auto shapeSample = [&](float x) -> float {
                 switch (driveMode) {
@@ -617,15 +755,37 @@ void AngelBassDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
                     }
                 }
             };
-            sigL = shapeSample(sigL);
-            sigR = shapeSample(sigR);
+            if (splitBandDrive) {
+                const float cleanLowL = driveXoverL_.process(sigL, SynthZdfFilter::Mode::LP12, 120.0f, 0.0f, 0.0f);
+                const float cleanLowR = driveXoverR_.process(sigR, SynthZdfFilter::Mode::LP12, 120.0f, 0.0f, 0.0f);
+                const float cleanMono = 0.5f * (cleanLowL + cleanLowR);
+                const float topL = shapeSample(sigL - cleanLowL);
+                const float topR = shapeSample(sigR - cleanLowR);
+                sigL = cleanMono + topL;
+                sigR = cleanMono + topR;
+            } else {
+                sigL = shapeSample(sigL);
+                sigR = shapeSample(sigR);
+            }
         }
 
-        // Tone filter with unlocked resonance, topologies (LP12, LP24, WarmLadder, Acid303, BP12) & Filter Env + Mod LFO
+        // MSEG wobble modulation
+        const float msegDepth = getParamValue("mseg_depth", 0.0f) * 0.01f;
+        float msegCutoffRatio = 1.0f;
+        if (msegDepth > 0.001f) {
+            const auto msegMode = static_cast<SynthMseg::Mode>(
+                std::clamp(static_cast<int>(getParamValue("mseg_mode", 1.0f)), 0, 2));
+            const float msegRate = getParamValue("mseg_rate", 2.0f);
+            const bool msegSync = getParamValue("mseg_sync", 1.0f) >= 0.5f;
+            const float mVal = mseg_.process(msegMode, msegRate, msegSync, ctx.bpm, 1.0f);
+            msegCutoffRatio = std::pow(2.0f, (mVal * 2.0f - 1.0f) * msegDepth * 2.5f);
+        }
+
+        // Tone filter with unlocked resonance, topologies (LP12, LP24, WarmLadder, Acid303, BP12) & Filter Env + Mod LFO + MSEG
         const float lfoCutoffRatio = (modLfoTarget == 0 && modLfoDepth > 0.001f)
             ? std::pow(2.0f, modLfoVal * modLfoDepth * 2.5f)
             : 1.0f;
-        const float effTone = std::clamp(toneHz * (1.0f + fEnv * (0.4f + 2.8f * fltEnvAmt01)) * lfoCutoffRatio, 60.0f, 16000.0f);
+        const float effTone = std::clamp(toneHz * (1.0f + fEnv * (0.4f + 2.8f * fltEnvAmt01)) * lfoCutoffRatio * msegCutoffRatio, 60.0f, 16000.0f);
         static constexpr SynthZdfFilter::Mode kBassFltModes[5] = {
             SynthZdfFilter::Mode::LP12,
             SynthZdfFilter::Mode::LP24,
@@ -700,8 +860,10 @@ void AngelBassDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
         }
 
         const float envGain = amp * velocity_ * 0.78f * outGain;
-        float finalL = 1.25f * fastTanh((sigL * envGain) / 1.25f);
-        float finalR = 1.25f * fastTanh((sigR * envGain) / 1.25f);
+        const float ceilDb = std::clamp(getParamValue("clipper_ceiling_db", 0.0f), -6.0f, 0.0f);
+        const float ceilLin = std::pow(10.0f, ceilDb / 20.0f);
+        float finalL = ceilLin * fastTanh((sigL * envGain) / std::max(0.1f, ceilLin));
+        float finalR = ceilLin * fastTanh((sigR * envGain) / std::max(0.1f, ceilLin));
         if (!std::isfinite(finalL)) finalL = 0.0f;
         if (!std::isfinite(finalR)) finalR = 0.0f;
 

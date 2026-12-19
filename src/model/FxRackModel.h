@@ -15,6 +15,24 @@ struct FxRackPreset {
     std::vector<DeviceGroupModel> deviceGroups;
     UtilityParameters utility;
     std::vector<FxRackMacro> macros;
+
+    bool hasInstrument() const noexcept {
+        for (const auto& s : slots) {
+            if (s.isInstrument) return true;
+        }
+        for (const auto& g : deviceGroups) {
+            if (g.isInstrumentRack) return true;
+            for (const auto& c : g.childDevices) {
+                if (c.isInstrument) return true;
+            }
+            for (const auto& pc : g.parallelChains) {
+                for (const auto& c : pc.childDevices) {
+                    if (c.isInstrument) return true;
+                }
+            }
+        }
+        return false;
+    }
 };
 
 class FxRackLibrary {

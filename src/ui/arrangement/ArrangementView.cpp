@@ -1433,6 +1433,9 @@ void ArrangementView::moveClipToTrackAndBeat(const std::string& clipId, double t
     repaint();
 
     if (commit) {
+        TrackModel* owner = nullptr;
+        if (project_.findAudioClipById(clipId, &owner) && owner) project_.resolveTrackClipOverlaps(*owner, clipId);
+        else if (project_.findMidiClipById(clipId, &owner) && owner) project_.resolveTrackClipOverlaps(*owner, clipId);
         dragUndoCaptured_ = false;
         clipDragOrigins_.clear();
         if (onAfterProjectEdit) onAfterProjectEdit("Move Clip");
@@ -1503,6 +1506,9 @@ void ArrangementView::resizeOrStretchClip(const std::string& clipId, double tota
     resized();
     repaint();
     if (commit) {
+        TrackModel* owner = nullptr;
+        if (project_.findAudioClipById(clipId, &owner) && owner) project_.resolveTrackClipOverlaps(*owner, clipId);
+        else if (project_.findMidiClipById(clipId, &owner) && owner) project_.resolveTrackClipOverlaps(*owner, clipId);
         dragUndoCaptured_ = false;
         clipDragOrigins_.clear();
         if (onAfterProjectEdit) onAfterProjectEdit(stretchMode ? "Stretch Clip" : "Resize Clip");
@@ -1581,6 +1587,9 @@ void ArrangementView::trimClipLeftEdge(const std::string& clipId, double totalDe
     resized();
     repaint();
     if (commit) {
+        TrackModel* owner = nullptr;
+        if (project_.findAudioClipById(clipId, &owner) && owner) project_.resolveTrackClipOverlaps(*owner, clipId);
+        else if (project_.findMidiClipById(clipId, &owner) && owner) project_.resolveTrackClipOverlaps(*owner, clipId);
         dragUndoCaptured_ = false;
         clipDragOrigins_.clear();
         if (onAfterProjectEdit) onAfterProjectEdit("Trim Clip Left");
@@ -4018,9 +4027,24 @@ void ArrangementView::insertFileAtBeat(const juce::File& file, const std::string
             reader->read(&buf, 0, maxAnalyze, 0, true, true);
             const std::string fname = file.getFileName().toStdString();
             const auto filenameBpm = WarpEngine::parseBpmFromFilename(fname);
-            clip.sourceBpm = WarpEngine::estimateBpm(buf, reader->sampleRate, filenameBpm);
-            clip.detectedBpm = clip.sourceBpm;
-            clip.warpMarkers = WarpEngine::detectTransients(buf, reader->sampleRate, clip.sourceBpm);
+            const double sec = static_cast<double>(reader->lengthInSamples) / reader->sampleRate;
+            const bool isLikelyOneShot = !filenameBpm.has_value() && sec < 2.0;
+
+            if (isLikelyOneShot) {
+                clip.warped = false;
+                clip.looped = false;
+                clip.sourceBpm = project_.bpm;
+                clip.detectedBpm = project_.bpm;
+                clip.lengthBeats = std::max(0.25, (sec * project_.bpm) / 60.0);
+            } else {
+                clip.warped = true;
+                clip.looped = true;
+                clip.sourceBpm = WarpEngine::estimateBpm(buf, reader->sampleRate, filenameBpm);
+                clip.detectedBpm = clip.sourceBpm;
+                clip.warpMarkers = WarpEngine::detectTransients(buf, reader->sampleRate, clip.sourceBpm);
+                const double rawBeats = (sec * clip.sourceBpm) / 60.0;
+                clip.lengthBeats = std::max(0.25, std::round(rawBeats * 4.0) / 4.0);
+            }
 
             if (const auto filenameKey = ScaleEngine::parseKeyFromFilename(fname)) {
                 clip.detectedKey = *filenameKey;
@@ -4032,13 +4056,13 @@ void ArrangementView::insertFileAtBeat(const juce::File& file, const std::string
                 }
             }
 
-            const double sec = static_cast<double>(reader->lengthInSamples) / reader->sampleRate;
-            clip.lengthBeats = std::max(1.0, std::round((sec * project_.bpm) / 60.0));
             if (clip.scaleAdherenceEnabled) {
                 clip.pitchSemitones = ScaleEngine::shortestSemitoneDelta(clip.detectedKey.root, project_.projectKey.root);
             }
         }
+        const std::string droppedId = clip.id;
         targetTrack->audioClips.push_back(std::move(clip));
+        project_.resolveTrackClipOverlaps(*targetTrack, droppedId);
     }
 
     if (onAfterProjectEdit) onAfterProjectEdit("Insert File");

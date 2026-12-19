@@ -60,6 +60,7 @@ private:
     juce::TextButton nextPresetBtn_{ ">" };
     juce::Label activePresetLabel_;
     juce::TextButton mutateBtn_{ "Mutate" };
+    juce::TextButton inspireBtn_{ "Inspire" };
 
     // Left preset list
     juce::ListBox presetList_;

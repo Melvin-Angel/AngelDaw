@@ -187,7 +187,9 @@ AudioClipEditorPanel::AudioClipEditorPanel(ProjectModel& project, AudioClipCache
     bpmSlider_.setNumDecimalPlacesToDisplay(1);
     bpmSlider_.setTextBoxStyle(juce::Slider::TextBoxLeft, false, 56, 20);
     bpmSlider_.setDoubleClickReturnValue(true, 120.0);
-    bpmSlider_.onValueChange = [this]() { applyBpmOverride(bpmSlider_.getValue()); };
+    bpmSlider_.onDragStart = [this]() { if (onBeforeClipEdit) onBeforeClipEdit("Override Clip BPM"); };
+    bpmSlider_.onDragEnd = [this]() { if (onAfterClipEdit) onAfterClipEdit("Override Clip BPM"); };
+    bpmSlider_.onValueChange = [this]() { applyBpmOverride(bpmSlider_.getValue(), false); };
     addAndMakeVisible(bpmSlider_);
 
     halfBpmBtn_.setTooltip("Halve clip BPM (/2)");
@@ -202,13 +204,30 @@ AudioClipEditorPanel::AudioClipEditorPanel(ProjectModel& project, AudioClipCache
     };
     addAndMakeVisible(doubleBpmBtn_);
 
+    detectBpmBtn_.setButtonText("Auto");
     detectBpmBtn_.setTooltip("Re-detect clip BPM from filename & audio");
     detectBpmBtn_.onClick = [this]() { redetectBpm(); };
     addAndMakeVisible(detectBpmBtn_);
 
+    detectKeyBtn_.setButtonText("Auto");
     detectKeyBtn_.setTooltip("Re-detect clip Key from filename & audio");
     detectKeyBtn_.onClick = [this]() { redetectKey(); };
     addAndMakeVisible(detectKeyBtn_);
+
+    warpToggleBtn_.setClickingTogglesState(true);
+    warpToggleBtn_.setTooltip("Enable/disable tempo warping to project BPM");
+    warpToggleBtn_.onClick = [this]() {
+        if (targetClipIds_.empty()) return;
+        if (onBeforeClipEdit) onBeforeClipEdit("Toggle Warp");
+        ClipEditPatch patch;
+        patch.setWarped = true;
+        patch.warped = warpToggleBtn_.getToggleState();
+        project_.applyClipEdit(targetClipIds_, patch, editScope_);
+        if (onAfterClipEdit) onAfterClipEdit("Toggle Warp");
+        if (onClipMutated) onClipMutated();
+        repaint();
+    };
+    addAndMakeVisible(warpToggleBtn_);
 
     warpModeCombo_.addItem("Beats", 1);
     warpModeCombo_.addItem("Repitch", 2);
@@ -419,17 +438,27 @@ void AudioClipEditorPanel::updateSegmentControls() {
     }
 }
 
-void AudioClipEditorPanel::applyBpmOverride(double newBpm) {
+void AudioClipEditorPanel::applyBpmOverride(double newBpm, bool recordUndo) {
     if (targetClipIds_.empty()) return;
-    if (onBeforeClipEdit) onBeforeClipEdit("Override Clip BPM");
+    auto* primary = getPrimaryClip();
+    const double oldBpm = (primary && primary->sourceBpm > 1.0) ? primary->sourceBpm : 120.0;
     const double clamped = std::clamp(newBpm, 20.0, 400.0);
+    if (recordUndo && onBeforeClipEdit) onBeforeClipEdit("Override Clip BPM");
     ClipEditPatch patch;
     patch.setSourceBpm = true;
     patch.sourceBpm = clamped;
+    if (primary && !primary->warpMarkers.empty() && std::abs(clamped - oldBpm) > 1e-4) {
+        const double scale = clamped / oldBpm;
+        patch.setWarpMarkers = true;
+        patch.warpMarkers = primary->warpMarkers;
+        for (auto& m : patch.warpMarkers) {
+            m.beatPosition *= scale;
+        }
+    }
     project_.applyClipEdit(targetClipIds_, patch, editScope_);
     bpmSlider_.setValue(clamped, juce::dontSendNotification);
     updateDetectedBpmLabel(getPrimaryClip());
-    if (onAfterClipEdit) onAfterClipEdit("Override Clip BPM");
+    if (recordUndo && onAfterClipEdit) onAfterClipEdit("Override Clip BPM");
     if (onClipMutated) onClipMutated();
 }
 
@@ -548,6 +577,7 @@ void AudioClipEditorPanel::setTargetClips(const std::vector<std::string>& clipId
         bpmSlider_.setDoubleClickReturnValue(true, std::clamp(c->detectedBpm, 20.0, 400.0));
         syncTuningCanvasFromClip();
         updateDetectedBpmLabel(c);
+        warpToggleBtn_.setToggleState(c->warped, juce::dontSendNotification);
         warpModeCombo_.setSelectedId(static_cast<int>(c->warpMode) + 1, juce::dontSendNotification);
         scaleAdherenceBtn_.setToggleState(c->scaleAdherenceEnabled, juce::dontSendNotification);
         gainSlider_.setValue(c->gainDb, juce::dontSendNotification);
@@ -1075,6 +1105,7 @@ void AudioClipEditorPanel::setActiveTab(bool tuningTab) {
     bpmSlider_.setVisible(wVis);
     halfBpmBtn_.setVisible(wVis);
     doubleBpmBtn_.setVisible(wVis);
+    warpToggleBtn_.setVisible(wVis);
     warpModeCombo_.setVisible(wVis);
     clipKeyCombo_.setVisible(wVis);
     detectKeyBtn_.setVisible(wVis);
@@ -1183,24 +1214,25 @@ void AudioClipEditorPanel::resized() {
         comp.setBounds(topBar.removeFromLeft(w));
         topBar.removeFromLeft(3);
     };
-    placeBtn(knifeBtn_, 24);
-    placeBtn(splitCursorBtn_, 44);
-    placeBtn(splitTransientsBtn_, 74);
-    placeBtn(reverseSegBtn_, 24);
-    placeBtn(muteSegBtn_, 24);
-    placeBtn(dupSegBtn_, 36);
-    placeBtn(delSegBtn_, 24);
-    placeBtn(rippleBtn_, 50);
-    placeBtn(sliceToDrumRackBtn_, 24);
+    placeBtn(knifeBtn_, 26);
+    placeBtn(splitCursorBtn_, 46);
+    splitTransientsBtn_.setButtonText("Slices");
+    placeBtn(splitTransientsBtn_, 54);
+    placeBtn(reverseSegBtn_, 26);
+    placeBtn(muteSegBtn_, 26);
+    placeBtn(dupSegBtn_, 38);
+    placeBtn(delSegBtn_, 26);
+    placeBtn(rippleBtn_, 52);
+    placeBtn(sliceToDrumRackBtn_, 26);
 
-    auto sidebar = area.removeFromLeft(248).reduced(8, 3);
+    auto sidebar = area.removeFromLeft(252).reduced(8, 3);
     auto row1 = sidebar.removeFromTop(20);
     pitchLabel_.setBounds(row1.removeFromLeft(40));
     pitchSlider_.setBounds(row1);
     sidebar.removeFromTop(2);
 
     auto detBpmRow = sidebar.removeFromTop(18);
-    detectBpmBtn_.setBounds(detBpmRow.removeFromRight(76));
+    detectBpmBtn_.setBounds(detBpmRow.removeFromRight(48));
     detBpmRow.removeFromRight(4);
     detectedBpmLabel_.setBounds(detBpmRow);
     sidebar.removeFromTop(2);
@@ -1214,7 +1246,10 @@ void AudioClipEditorPanel::resized() {
     bpmSlider_.setBounds(bpmRow);
     sidebar.removeFromTop(3);
 
-    warpModeCombo_.setBounds(sidebar.removeFromTop(20));
+    auto warpRow = sidebar.removeFromTop(20);
+    warpToggleBtn_.setBounds(warpRow.removeFromLeft(52));
+    warpRow.removeFromLeft(4);
+    warpModeCombo_.setBounds(warpRow);
     sidebar.removeFromTop(3);
     auto keyRow = sidebar.removeFromTop(20);
     detectKeyBtn_.setBounds(keyRow.removeFromRight(76));

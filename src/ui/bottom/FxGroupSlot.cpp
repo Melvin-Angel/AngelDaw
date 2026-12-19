@@ -106,10 +106,16 @@ public:
         syncFromModel(model, false, false);
     }
 
+    void setModulatorCallback(std::function<void(int, int, float, float)> cb) {
+        onModulatorChanged_ = std::move(cb);
+    }
+
     void syncFromModel(const MacroKnobModel& model, bool mapMode, bool hasPendingParam) {
         updating_ = true;
         accentColour_ = parseHexColourOrDefault(model.colorHex, Palette::accentTeal);
         mappingCount_ = static_cast<int>(model.mappings.size());
+        modelModSource_ = model.modSource;
+        modelModDepth_ = model.modDepth;
         mapMode_ = mapMode;
         hasPendingParam_ = hasPendingParam;
 
@@ -165,6 +171,18 @@ public:
                 g.strokePath(valArc, juce::PathStrokeType(2.0f));
             }
         }
+
+        // Active LFO / EnvFollower modulator badge on top-left corner of the macro cell
+        if (modelModSource_ != ModulatorSource::Manual) {
+            static const char* kModTags[] = { "", "SIN", "TRI", "SAW", "SQR", "S&H", "ENV" };
+            const int si = std::clamp(static_cast<int>(modelModSource_), 0, 6);
+            auto badge = juce::Rectangle<float>(3.0f, 3.0f, 24.0f, 12.0f);
+            g.setColour(juce::Colour(0xFF9B72CF).withAlpha(0.88f));
+            g.fillRoundedRectangle(badge, 3.0f);
+            g.setColour(Palette::textPrimary);
+            g.setFont(juce::FontOptions(7.5f, juce::Font::bold));
+            g.drawText(kModTags[si], badge, juce::Justification::centred, false);
+        }
     }
 
     void resized() override {
@@ -191,12 +209,55 @@ public:
             menu.addItem(3, "Edit Mappings...");
             menu.addItem(4, "Clear Mappings", mappingCount_ > 0);
             menu.addSeparator();
+            juce::PopupMenu modSub;
+            modSub.addItem(200, "Source: Manual (Off)", true, modelModSource_ == ModulatorSource::Manual);
+            modSub.addItem(201, "Source: LFO Sine", true, modelModSource_ == ModulatorSource::LfoSine);
+            modSub.addItem(202, "Source: LFO Triangle", true, modelModSource_ == ModulatorSource::LfoTriangle);
+            modSub.addItem(203, "Source: LFO Saw", true, modelModSource_ == ModulatorSource::LfoSaw);
+            modSub.addItem(204, "Source: LFO Square", true, modelModSource_ == ModulatorSource::LfoSquare);
+            modSub.addItem(205, "Source: Random S&H", true, modelModSource_ == ModulatorSource::LfoRandomHold);
+            modSub.addItem(206, "Source: Env Follower", true, modelModSource_ == ModulatorSource::EnvFollower);
+            modSub.addSeparator();
+            modSub.addItem(220, "Rate: 1/4 Beat");
+            modSub.addItem(221, "Rate: 1/2 Beat");
+            modSub.addItem(222, "Rate: 1 Beat");
+            modSub.addItem(223, "Rate: 2 Beats");
+            modSub.addItem(224, "Rate: 4 Beats (1 Bar)");
+            modSub.addSeparator();
+            modSub.addItem(240, "Depth: +100%");
+            modSub.addItem(241, "Depth: +50%");
+            modSub.addItem(242, "Depth: +25%");
+            modSub.addItem(243, "Depth: 0%");
+            modSub.addItem(244, "Depth: -50%");
+            modSub.addItem(245, "Depth: -100%");
+            menu.addSubMenu("Modulator (LFO / Env)", modSub);
+            menu.addSeparator();
             menu.addItem(5, "Automate Macro");
 
             juce::Component::SafePointer<MacroKnobCell> safeThis(this);
             const juce::Rectangle<int> anchor(e.getScreenX(), e.getScreenY(), 1, 1);
             menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(anchor), [safeThis](int res) {
                 if (!safeThis) return;
+                if (res >= 200 && res <= 206) {
+                    if (safeThis->onModulatorChanged_) {
+                        safeThis->onModulatorChanged_(safeThis->index_, res - 200, -1.0f, -999.0f);
+                    }
+                    return;
+                }
+                if (res >= 220 && res <= 224) {
+                    static constexpr float kBeats[] = { 0.25f, 0.5f, 1.0f, 2.0f, 4.0f };
+                    if (safeThis->onModulatorChanged_) {
+                        safeThis->onModulatorChanged_(safeThis->index_, -1, kBeats[res - 220], -999.0f);
+                    }
+                    return;
+                }
+                if (res >= 240 && res <= 245) {
+                    static constexpr float kDepths[] = { 1.0f, 0.5f, 0.25f, 0.0f, -0.5f, -1.0f };
+                    if (safeThis->onModulatorChanged_) {
+                        safeThis->onModulatorChanged_(safeThis->index_, -1, -1.0f, kDepths[res - 240]);
+                    }
+                    return;
+                }
                 if (res >= 100 && res < 100 + static_cast<int>(std::size(kMacroSwatches))) {
                     if (safeThis->onRecolored_) {
                         safeThis->onRecolored_(safeThis->index_, kMacroSwatches[res - 100].hex);
@@ -234,6 +295,8 @@ private:
     int index_ = 0;
     juce::Colour accentColour_ = Palette::accentTeal;
     int mappingCount_ = 0;
+    ModulatorSource modelModSource_ = ModulatorSource::Manual;
+    float modelModDepth_ = 0.0f;
     bool mapMode_ = false;
     bool hasPendingParam_ = false;
     bool updating_ = false;
@@ -245,11 +308,116 @@ private:
     std::function<void(int, juce::Component*)> onMapBadgeClicked_;
     std::function<void(int)> onClearMappings_;
     std::function<void(int)> onAutomate_;
+    std::function<void(int, int, float, float)> onModulatorChanged_; // idx, srcOrNeg, beatsOrNeg, depthOrSentinel
 
     juce::Slider knob_;
     juce::Label nameLabel_;
     juce::Label valueLabel_;
     juce::TextButton mapBadgeBtn_;
+};
+
+// ============================================================================
+// ParallelChainRow — Live interactive Gain / Pan / Mute / Solo chain tab
+// ============================================================================
+class FxGroupSlot::ParallelChainRow : public juce::Component {
+public:
+    ParallelChainRow(int index,
+                     const ParallelChainModel& chain,
+                     bool selected,
+                     std::function<void(int)> onSelect,
+                     std::function<void(int, float)> onGainChanged,
+                     std::function<void(int, float)> onPanChanged,
+                     std::function<void(int, bool)> onMuteChanged,
+                     std::function<void(int, bool)> onSoloChanged,
+                     std::function<void(int)> onDelete)
+        : index_(index),
+          selected_(selected),
+          onSelect_(std::move(onSelect)),
+          onDelete_(std::move(onDelete)) {
+        nameLabel_.setText(chain.name.empty() ? ("Chain " + juce::String(index + 1)) : juce::String(chain.name),
+                           juce::dontSendNotification);
+        nameLabel_.setFont(juce::FontOptions(10.0f, juce::Font::bold));
+        nameLabel_.setColour(juce::Label::textColourId, selected ? Palette::accentAmber : Palette::textPrimary);
+        nameLabel_.setInterceptsMouseClicks(false, false);
+        addAndMakeVisible(nameLabel_);
+
+        muteBtn_.setButtonText("M");
+        muteBtn_.setClickingTogglesState(true);
+        muteBtn_.setToggleState(chain.mute, juce::dontSendNotification);
+        muteBtn_.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xFFD9534F));
+        muteBtn_.setTooltip("Mute Chain");
+        muteBtn_.onClick = [this, cb = std::move(onMuteChanged)]() { if (cb) cb(index_, muteBtn_.getToggleState()); };
+        addAndMakeVisible(muteBtn_);
+
+        soloBtn_.setButtonText("S");
+        soloBtn_.setClickingTogglesState(true);
+        soloBtn_.setToggleState(chain.solo, juce::dontSendNotification);
+        soloBtn_.setColour(juce::TextButton::buttonOnColourId, Palette::accentAmber);
+        soloBtn_.setTooltip("Solo Chain");
+        soloBtn_.onClick = [this, cb = std::move(onSoloChanged)]() { if (cb) cb(index_, soloBtn_.getToggleState()); };
+        addAndMakeVisible(soloBtn_);
+
+        gainSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
+        gainSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+        gainSlider_.setRange(-24.0, 6.0, 0.25);
+        gainSlider_.setDoubleClickReturnValue(true, 0.0);
+        gainSlider_.setValue(chain.gainDb, juce::dontSendNotification);
+        gainSlider_.setTooltip("Chain Gain (dB)");
+        gainSlider_.onValueChange = [this, cb = std::move(onGainChanged)]() { if (cb) cb(index_, static_cast<float>(gainSlider_.getValue())); };
+        addAndMakeVisible(gainSlider_);
+
+        panSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
+        panSlider_.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+        panSlider_.setRange(-1.0, 1.0, 0.02);
+        panSlider_.setDoubleClickReturnValue(true, 0.0);
+        panSlider_.setValue(chain.pan, juce::dontSendNotification);
+        panSlider_.setTooltip("Chain Pan (L/R)");
+        panSlider_.onValueChange = [this, cb = std::move(onPanChanged)]() { if (cb) cb(index_, static_cast<float>(panSlider_.getValue())); };
+        addAndMakeVisible(panSlider_);
+    }
+
+    void paint(juce::Graphics& g) override {
+        auto b = getLocalBounds().toFloat().reduced(1.0f);
+        g.setColour(selected_ ? Palette::cardBg.brighter(0.12f) : Palette::recessedBg.withAlpha(0.85f));
+        g.fillRoundedRectangle(b, 3.0f);
+        g.setColour(selected_ ? Palette::accentTeal : Palette::border.withAlpha(0.65f));
+        g.drawRoundedRectangle(b, 3.0f, selected_ ? 1.2f : 0.8f);
+    }
+
+    void resized() override {
+        auto r = getLocalBounds().reduced(3, 2);
+        auto top = r.removeFromTop(16);
+        soloBtn_.setBounds(top.removeFromRight(18).reduced(1));
+        muteBtn_.setBounds(top.removeFromRight(18).reduced(1));
+        nameLabel_.setBounds(top);
+        auto bot = r.removeFromTop(14);
+        gainSlider_.setBounds(bot.removeFromLeft(bot.getWidth() * 62 / 100));
+        panSlider_.setBounds(bot);
+    }
+
+    void mouseDown(const juce::MouseEvent& e) override {
+        if (e.mods.isPopupMenu()) {
+            juce::PopupMenu menu;
+            menu.addItem(1, "Delete Chain");
+            auto del = onDelete_;
+            const int idx = index_;
+            menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea({ e.getScreenX(), e.getScreenY(), 1, 1 }),
+                [del, idx](int res) { if (res == 1 && del) del(idx); });
+            return;
+        }
+        if (onSelect_) onSelect_(index_);
+    }
+
+private:
+    int index_ = 0;
+    bool selected_ = false;
+    std::function<void(int)> onSelect_;
+    std::function<void(int)> onDelete_;
+    juce::Label nameLabel_;
+    juce::TextButton muteBtn_;
+    juce::TextButton soloBtn_;
+    juce::Slider gainSlider_;
+    juce::Slider panSlider_;
 };
 
 // ============================================================================
@@ -336,6 +504,24 @@ FxGroupSlot::FxGroupSlot(DeviceGroupModel model, AudioEngine& audioEngine)
         toggleMapMode(mapModeBtn_.getToggleState());
     };
     addAndMakeVisible(mapModeBtn_);
+
+    auto updateRoutingLabel = [this]() {
+        if (model_.routingMode == DeviceGroupRoutingMode::Parallel) routingModeBtn_.setButtonText("Parallel");
+        else if (model_.routingMode == DeviceGroupRoutingMode::MultibandSplit) routingModeBtn_.setButtonText("3-Band");
+        else routingModeBtn_.setButtonText("Serial");
+        routingModeBtn_.setColour(juce::TextButton::buttonColourId,
+            model_.routingMode == DeviceGroupRoutingMode::Serial ? Palette::cardBg : Palette::accentTeal.withAlpha(0.45f));
+    };
+    updateRoutingLabel();
+    routingModeBtn_.setTooltip("Cycle Rack Routing: Serial / Parallel / 3-Band Split");
+    routingModeBtn_.onClick = [this]() { cycleRoutingMode(); };
+    addAndMakeVisible(routingModeBtn_);
+
+    addChainBtn_.setTooltip("Add Parallel / Split Chain");
+    addChainBtn_.onClick = [this]() { addParallelChain(); };
+    addAndMakeVisible(addChainBtn_);
+
+    rebuildChainList();
 
     saveRackBtn_.setTooltip("Save Group as FX Rack");
     saveRackBtn_.onClick = [this]() {
@@ -480,6 +666,28 @@ void FxGroupSlot::rebuildMacroGrid() {
                 }
             });
         cell->syncFromModel(mk, mapMode_, pendingMapParamIndex_ >= 0);
+        cell->setModulatorCallback([safeThis](int idx, int srcIdx, float beats, float depth) {
+            if (!safeThis || idx < 0 || idx >= static_cast<int>(safeThis->model_.macros.size())) return;
+            auto& mk = safeThis->model_.macros[static_cast<size_t>(idx)];
+            if (safeThis->onBeforeEdit) safeThis->onBeforeEdit("Edit Macro Modulator");
+            if (srcIdx >= 0) {
+                mk.modSource = static_cast<ModulatorSource>(std::clamp(srcIdx, 0, static_cast<int>(ModulatorSource::EnvFollower)));
+                if (mk.modSource != ModulatorSource::Manual && std::abs(mk.modDepth) < 0.05f) {
+                    mk.modDepth = 0.5f;
+                }
+            }
+            if (beats > 0.0f) {
+                mk.modTempoSync = true;
+                mk.modSyncBeats = beats;
+            }
+            if (depth > -2.0f) {
+                mk.modDepth = std::clamp(depth, -1.0f, 1.0f);
+            }
+            if (safeThis->onAfterEdit) safeThis->onAfterEdit("Edit Macro Modulator");
+            if (safeThis->onGroupModelChanged) safeThis->onGroupModelChanged(safeThis->model_);
+            if (safeThis->onChainMutated) safeThis->onChainMutated();
+            safeThis->rebuildMacroGrid();
+        });
         addAndMakeVisible(*cell);
         macroCells_.push_back(std::move(cell));
     }
@@ -777,18 +985,126 @@ int FxGroupSlot::getMacroPanelWidth() const {
     return cols * 62 + 8;
 }
 
+int FxGroupSlot::getChainListWidth() const {
+    const bool show = (model_.routingMode != DeviceGroupRoutingMode::Serial || !model_.parallelChains.empty());
+    return show ? 132 : 0;
+}
+
+void FxGroupSlot::cycleRoutingMode() {
+    if (onBeforeEdit) onBeforeEdit("Change Rack Routing Mode");
+    const int next = (static_cast<int>(model_.routingMode) + 1) % 3;
+    model_.routingMode = static_cast<DeviceGroupRoutingMode>(next);
+    if (model_.routingMode == DeviceGroupRoutingMode::Parallel) routingModeBtn_.setButtonText("Parallel");
+    else if (model_.routingMode == DeviceGroupRoutingMode::MultibandSplit) routingModeBtn_.setButtonText("3-Band");
+    else routingModeBtn_.setButtonText("Serial");
+    routingModeBtn_.setColour(juce::TextButton::buttonColourId,
+        model_.routingMode == DeviceGroupRoutingMode::Serial ? Palette::cardBg : Palette::accentTeal.withAlpha(0.45f));
+    if (model_.routingMode == DeviceGroupRoutingMode::MultibandSplit && model_.parallelChains.empty()) {
+        model_.parallelChains.push_back({ "ch_lo", "Low (<180Hz)", 0.0f, 0.0f });
+        model_.parallelChains.push_back({ "ch_mid", "Mid", 0.0f, 0.0f });
+        model_.parallelChains.push_back({ "ch_hi", "High (>3.2kHz)", 0.0f, 0.0f });
+    } else if (model_.routingMode == DeviceGroupRoutingMode::Parallel && model_.parallelChains.empty()) {
+        model_.parallelChains.push_back({ "ch_a", "Dry", 0.0f, 0.0f });
+        model_.parallelChains.push_back({ "ch_b", "Wet", -6.0f, 0.0f });
+    }
+    rebuildChainList();
+    if (onAfterEdit) onAfterEdit("Change Rack Routing Mode");
+    if (onGroupModelChanged) onGroupModelChanged(model_);
+    if (onChainMutated) onChainMutated();
+    resized();
+    if (onLayoutChanged) onLayoutChanged();
+}
+
+void FxGroupSlot::addParallelChain() {
+    if (onBeforeEdit) onBeforeEdit("Add Parallel Chain");
+    if (model_.routingMode == DeviceGroupRoutingMode::Serial) {
+        model_.routingMode = DeviceGroupRoutingMode::Parallel;
+        routingModeBtn_.setButtonText("Parallel");
+        routingModeBtn_.setColour(juce::TextButton::buttonColourId, Palette::accentTeal.withAlpha(0.45f));
+    }
+    ParallelChainModel ch;
+    ch.id = "ch_" + std::to_string(model_.parallelChains.size() + 1);
+    ch.name = "Chain " + std::to_string(model_.parallelChains.size() + 1);
+    model_.parallelChains.push_back(std::move(ch));
+    selectedChainIndex_ = static_cast<int>(model_.parallelChains.size()) - 1;
+    rebuildChainList();
+    if (onAfterEdit) onAfterEdit("Add Parallel Chain");
+    if (onGroupModelChanged) onGroupModelChanged(model_);
+    if (onChainMutated) onChainMutated();
+    resized();
+    if (onLayoutChanged) onLayoutChanged();
+}
+
+void FxGroupSlot::rebuildChainList() {
+    for (auto& row : chainRows_) removeChildComponent(row.get());
+    chainRows_.clear();
+    juce::Component::SafePointer<FxGroupSlot> safeThis(this);
+    for (int i = 0; i < static_cast<int>(model_.parallelChains.size()); ++i) {
+        auto row = std::make_unique<ParallelChainRow>(
+            i,
+            model_.parallelChains[static_cast<size_t>(i)],
+            i == selectedChainIndex_,
+            [safeThis](int idx) {
+                if (!safeThis) return;
+                safeThis->selectedChainIndex_ = idx;
+                safeThis->rebuildChainList();
+                safeThis->resized();
+            },
+            [safeThis](int idx, float gDb) {
+                if (!safeThis || idx < 0 || idx >= static_cast<int>(safeThis->model_.parallelChains.size())) return;
+                safeThis->model_.parallelChains[static_cast<size_t>(idx)].gainDb = gDb;
+                if (safeThis->onGroupModelChanged) safeThis->onGroupModelChanged(safeThis->model_);
+                if (safeThis->onChainMutated) safeThis->onChainMutated();
+            },
+            [safeThis](int idx, float pan) {
+                if (!safeThis || idx < 0 || idx >= static_cast<int>(safeThis->model_.parallelChains.size())) return;
+                safeThis->model_.parallelChains[static_cast<size_t>(idx)].pan = pan;
+                if (safeThis->onGroupModelChanged) safeThis->onGroupModelChanged(safeThis->model_);
+                if (safeThis->onChainMutated) safeThis->onChainMutated();
+            },
+            [safeThis](int idx, bool m) {
+                if (!safeThis || idx < 0 || idx >= static_cast<int>(safeThis->model_.parallelChains.size())) return;
+                safeThis->model_.parallelChains[static_cast<size_t>(idx)].mute = m;
+                if (safeThis->onGroupModelChanged) safeThis->onGroupModelChanged(safeThis->model_);
+                if (safeThis->onChainMutated) safeThis->onChainMutated();
+            },
+            [safeThis](int idx, bool s) {
+                if (!safeThis || idx < 0 || idx >= static_cast<int>(safeThis->model_.parallelChains.size())) return;
+                safeThis->model_.parallelChains[static_cast<size_t>(idx)].solo = s;
+                if (safeThis->onGroupModelChanged) safeThis->onGroupModelChanged(safeThis->model_);
+                if (safeThis->onChainMutated) safeThis->onChainMutated();
+            },
+            [safeThis](int idx) {
+                if (!safeThis || idx < 0 || idx >= static_cast<int>(safeThis->model_.parallelChains.size())) return;
+                safeThis->model_.parallelChains.erase(safeThis->model_.parallelChains.begin() + idx);
+                if (safeThis->selectedChainIndex_ >= static_cast<int>(safeThis->model_.parallelChains.size())) {
+                    safeThis->selectedChainIndex_ = std::max(0, static_cast<int>(safeThis->model_.parallelChains.size()) - 1);
+                }
+                safeThis->rebuildChainList();
+                if (safeThis->onGroupModelChanged) safeThis->onGroupModelChanged(safeThis->model_);
+                if (safeThis->onChainMutated) safeThis->onChainMutated();
+                safeThis->resized();
+                if (safeThis->onLayoutChanged) safeThis->onLayoutChanged();
+            });
+        addAndMakeVisible(*row);
+        chainRows_.push_back(std::move(row));
+    }
+}
+
 int FxGroupSlot::getPreferredWidth() const {
     if (model_.stripFolded) return 34;
     int w = 10;
     if (model_.macrosVisible) {
         w += getMacroPanelWidth() + 6;
     }
+    const int clW = getChainListWidth();
+    if (clW > 0) w += clW + 6;
     if (!model_.devicesCollapsed) {
         for (const auto& c : childSlots_) {
             if (c) w += c->getPreferredWidth() + 6;
         }
     }
-    return std::max(210, w);
+    return std::max(240, w);
 }
 
 void FxGroupSlot::paint(juce::Graphics& g) {
@@ -838,6 +1154,8 @@ void FxGroupSlot::paint(juce::Graphics& g) {
 void FxGroupSlot::resized() {
     if (model_.stripFolded) {
         nameLabel_.setVisible(false);
+        routingModeBtn_.setVisible(false);
+        addChainBtn_.setVisible(false);
         devicesToggleBtn_.setVisible(false);
         macrosToggleBtn_.setVisible(false);
         mapModeBtn_.setVisible(false);
@@ -848,6 +1166,9 @@ void FxGroupSlot::resized() {
         for (auto& mc : macroCells_) {
             if (mc) mc->setVisible(false);
         }
+        for (auto& cr : chainRows_) {
+            if (cr) cr->setVisible(false);
+        }
         for (auto& cs : childSlots_) {
             if (cs) cs->setVisible(false);
         }
@@ -857,6 +1178,8 @@ void FxGroupSlot::resized() {
     }
 
     nameLabel_.setVisible(true);
+    routingModeBtn_.setVisible(true);
+    addChainBtn_.setVisible(true);
     devicesToggleBtn_.setVisible(true);
     macrosToggleBtn_.setVisible(true);
     mapModeBtn_.setVisible(true);
@@ -876,6 +1199,10 @@ void FxGroupSlot::resized() {
     macrosToggleBtn_.setBounds(hdr.removeFromRight(24).reduced(1));
     hdr.removeFromRight(3);
     devicesToggleBtn_.setBounds(hdr.removeFromRight(26).reduced(1));
+    hdr.removeFromRight(3);
+    addChainBtn_.setBounds(hdr.removeFromRight(30).reduced(1));
+    hdr.removeFromRight(3);
+    routingModeBtn_.setBounds(hdr.removeFromRight(48).reduced(1));
     hdr.removeFromRight(6);
     nameLabel_.setBounds(hdr);
 
@@ -914,6 +1241,23 @@ void FxGroupSlot::resized() {
         macroRandBtn_.setVisible(false);
         for (auto& mc : macroCells_) {
             if (mc) mc->setVisible(false);
+        }
+    }
+
+    const int clW = getChainListWidth();
+    if (clW > 0) {
+        auto chainArea = area.removeFromLeft(clW);
+        int cy = chainArea.getY();
+        for (auto& cr : chainRows_) {
+            if (!cr) continue;
+            cr->setVisible(true);
+            cr->setBounds(chainArea.getX(), cy, chainArea.getWidth(), 36);
+            cy += 38;
+        }
+        area.removeFromLeft(6);
+    } else {
+        for (auto& cr : chainRows_) {
+            if (cr) cr->setVisible(false);
         }
     }
 

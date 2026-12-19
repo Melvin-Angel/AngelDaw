@@ -1,5 +1,7 @@
 # AngelSynth & AngelBass — Deep DSP & Preset Audit Dump
 
+> **Updated Note (2026-12-19):** This legacy snapshot predates the latest upgrades. Current live codebase features **32 wavetables** + lock-free `UserWavetableSlot` (`.wav` import), **4-oscillator hybrid engines** with Osc 2–4 unison params, **138 `AngelSynth` presets**, **54 `AngelBass` presets**, shared `SynthModMatrix` (16 routes) + `SynthMseg` (16 breakpoints), built-in `SynthArpeggiator`, and `AngelBass` `split_band_drive` / `clipper_ceiling_db` / `phase_lock_attack`.
+
 This document is a complete, verbatim, read-only DSP and factory preset audit of `SynthWavetableBank`, `SynthDspModules`, `AngelSynthDevice`, and `AngelBassDevice`. All formulas, constants, ranges, clamps, and preset parameters are transcribed directly from the C++ source.
 
 ---

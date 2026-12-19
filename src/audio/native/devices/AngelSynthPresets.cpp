@@ -537,9 +537,11 @@ const std::vector<SynthPreset>& getAngelSynthPresets() {
         };
 
         std::vector<SynthPreset> out;
-        out.reserve(std::size(specs) + 6);
-        for (const auto& s : specs) {
-            out.push_back(buildPreset(s));
+        out.reserve(std::size(specs) / 3 + 42);
+        // Curate original bank to keep only the most distinct 1/3rd (32 classics) and eliminate same-y filler
+        for (size_t i = 0; i < std::size(specs); i += 3) {
+            if (std::string(specs[i].name) == "Piercing Trap Glide") continue;
+            out.push_back(buildPreset(specs[i]));
         }
 
         auto addModernPreset = [&](const PresetSpec& spec,
@@ -601,6 +603,143 @@ const std::vector<SynthPreset>& getAngelSynthPresets() {
               0.025f, 0.55f, 0.86f, 0.38f, 0.032f, 0.42f, 0.48f, 0.32f, 2.0f, 42.0f, 5, 0, 48.0f, 18.0f, 32.0f, 48.0f, false, 0.0f,
               1, 58.0f, 100.0f, 0, 56.0f, -28.0f, WT::AnalogSaw, -12, 0.0f, 48.0f, 28.0f, 0.0f, WT::SuperSaw, 12, 4.0f, 32.0f, 0.0f, false, 0.65f, 24.0f, 1, 0, 14.0f, 0.0f },
             0.0f, 0.0f, 55.0f, 7.5f);
+
+        // =================================================================
+        // EXPANDED SIGNATURE BANK (20 Distinct New Timbres using 32 Wavetables)
+        // =================================================================
+        const PresetSpec expandedSpecs[] = {
+            // Acoustic & World Plucks
+            { "Golden Celtic Harp",   SynthGenre::RnB, SynthCategory::Plucks, "Crisp plucked concert harp with shimmering delay",
+              WT::HarpPluck, WT::CrystalGlass, 0.26f, 12, 3.0f, 2, 8.0f, 58.0f, 1, 12.0f, 140.0f, 0.0f, 15.0f, 0.0f, 0, 6.0f, 0, 4800.0f, 0.14f, 34.0f, 75.0f,
+              0.001f, 0.62f, 0.0f, 0.58f, 0.001f, 0.32f, 0.0f, 0.32f, 1.2f, 6.0f, 0, 0, 14.0f, 32.0f, 44.0f, 12.0f, false, 0.0f },
+            { "Lagos Kalimba",        SynthGenre::Afrobeats, SynthCategory::Plucks, "Authentic hollow thumb-piano tine with woody knock",
+              WT::KalimbaTine, WT::WoodyMarimba, 0.32f, 0, 0.0f, 1, 4.0f, 30.0f, 2, 18.0f, 80.0f, 0.0f, 12.0f, 0.0f, 0, 8.0f, 0, 4200.0f, 0.18f, 30.0f, 70.0f,
+              0.001f, 0.38f, 0.0f, 0.34f, 0.001f, 0.20f, 0.0f, 0.20f, 1.0f, 4.0f, 0, 0, 6.0f, 24.0f, 26.0f, 18.0f, false, 0.0f },
+            { "Nylon Guitar Pluck",   SynthGenre::Afrobeats, SynthCategory::Plucks, "Warm fingerpicked nylon acoustic guitar",
+              WT::AcousticPluck, WT::WarmTriangle, 0.24f, 0, 0.0f, 2, 6.0f, 42.0f, 0, 8.0f, 90.0f, 0.0f, 15.0f, 0.0f, 0, 5.0f, 0, 3400.0f, 0.15f, 36.0f, 65.0f,
+              0.002f, 0.52f, 0.04f, 0.40f, 0.002f, 0.26f, 0.05f, 0.25f, 0.8f, 4.0f, 0, 0, 10.0f, 18.0f, 28.0f, 22.0f, false, 0.0f },
+            { "Mumbai Sitar Lead",    SynthGenre::Trap, SynthCategory::Leads, "Hypnotic buzzing sitar with expressive mono glide",
+              WT::SitarTwang, WT::MetallicFM, 0.28f, 0, 4.0f, 2, 10.0f, 48.0f, 2, 22.0f, 180.0f, 0.0f, 15.0f, 0.0f, 0, 10.0f, 3, 2400.0f, 0.34f, 32.0f, 70.0f,
+              0.003f, 0.55f, 0.48f, 0.35f, 0.003f, 0.35f, 0.22f, 0.30f, 4.5f, 14.0f, 0, 0, 8.0f, 36.0f, 32.0f, 28.0f, true, 65.0f },
+
+            // Keys & Organs
+            { "DX7 Crystal Rhodes",   SynthGenre::RnB, SynthCategory::Keys, "Iconic 80s FM tine electric piano with glassy bell attack",
+              WT::FmRhodes, WT::ElectricTine, 0.30f, 0, 3.0f, 2, 8.0f, 52.0f, 2, 28.0f, 140.0f, 0.0f, 15.0f, 0.0f, 0, 4.0f, 0, 5400.0f, 0.10f, 24.0f, 70.0f,
+              0.002f, 1.15f, 0.35f, 0.55f, 0.002f, 0.45f, 0.20f, 0.40f, 3.2f, 10.0f, 0, 0, 44.0f, 18.0f, 32.0f, 14.0f, false, 0.0f },
+            { "Funky D6 Clavinet",    SynthGenre::Afrobeats, SynthCategory::Keys, "Snappy nasal funk clavinet with punchy filter bite",
+              WT::Clavinet, WT::PulseSquare, 0.22f, 0, 0.0f, 1, 0.0f, 20.0f, 1, 14.0f, 70.0f, 0.0f, 10.0f, 0.0f, 0, 4.0f, 0, 2600.0f, 0.32f, 52.0f, 80.0f,
+              0.001f, 0.26f, 0.12f, 0.14f, 0.001f, 0.16f, 0.08f, 0.12f, 1.0f, 4.0f, 0, 0, 8.0f, 10.0f, 12.0f, 38.0f, false, 0.0f },
+            { "Cathedral Pipe Organ", SynthGenre::Trap, SynthCategory::Keys, "Massive Gothic pipe organ with full harmonic mixtures",
+              WT::PipeOrgan, WT::DarkOrgan, 0.36f, 12, 4.0f, 3, 12.0f, 72.0f, 0, 4.0f, 400.0f, 0.0f, 20.0f, 28.0f, 1, 10.0f, 0, 4200.0f, 0.12f, 10.0f, 55.0f,
+              0.020f, 0.40f, 0.94f, 0.55f, 0.020f, 0.30f, 0.85f, 0.45f, 0.6f, 6.0f, 0, 0, 24.0f, 12.0f, 68.0f, 24.0f, false, 0.0f },
+            { "Juno Tape Poly",       SynthGenre::RnB, SynthCategory::Keys, "Nostalgic warm analog tape poly synth with lush chorus",
+              WT::TapeSynth, WT::AnalogSaw, 0.28f, 0, 5.0f, 3, 14.0f, 68.0f, 0, 4.0f, 300.0f, 0.0f, 20.0f, 14.0f, 0, 14.0f, 0, 2400.0f, 0.20f, 32.0f, 60.0f,
+              0.008f, 0.65f, 0.58f, 0.48f, 0.008f, 0.42f, 0.30f, 0.40f, 1.4f, 12.0f, 0, 0, 58.0f, 16.0f, 34.0f, 42.0f, false, 0.0f },
+
+            // Choirs & Vocal Pads
+            { "Angel Choir Ah-Ee",    SynthGenre::RnB, SynthCategory::Pads, "LFO-morphing Ah-to-Ee ethereal vocal choir ensemble",
+              WT::ChoirEnsemble, WT::VocalFormantEe, 0.48f, 0, 4.0f, 5, 22.0f, 88.0f, 0, 4.0f, 600.0f, 0.0f, 20.0f, 10.0f, 1, 14.0f, 0, 3600.0f, 0.14f, 16.0f, 50.0f,
+              0.38f, 1.20f, 0.90f, 1.40f, 0.42f, 1.00f, 0.65f, 1.20f, 0.45f, 52.0f, 3, 0, 46.0f, 24.0f, 74.0f, 16.0f, false, 0.0f },
+            { "Heavenly Sopranos",    SynthGenre::Trap, SynthCategory::Pads, "High-register shimmering soprano choir for dark melodies",
+              WT::VocalFormantEe, WT::ChoirEnsemble, 0.40f, 12, 5.0f, 4, 20.0f, 84.0f, 1, 8.0f, 500.0f, 0.0f, 20.0f, 0.0f, 1, 18.0f, 2, 320.0f, 0.16f, 14.0f, 50.0f,
+              0.32f, 1.10f, 0.86f, 1.30f, 0.35f, 0.90f, 0.55f, 1.10f, 0.65f, 36.0f, 3, 0, 38.0f, 32.0f, 72.0f, 12.0f, false, 0.0f },
+            { "Velvet Tape Pad",      SynthGenre::Afrobeats, SynthCategory::Pads, "Warm lo-fi tape synth pad with gentle flutter",
+              WT::TapeSynth, WT::WarmTriangle, 0.36f, 0, 6.0f, 4, 18.0f, 78.0f, 0, 4.0f, 450.0f, 0.0f, 20.0f, 16.0f, 0, 22.0f, 0, 1500.0f, 0.16f, 20.0f, 50.0f,
+              0.34f, 1.15f, 0.84f, 1.25f, 0.38f, 0.95f, 0.52f, 1.10f, 0.85f, 18.0f, 0, 0, 52.0f, 22.0f, 54.0f, 48.0f, false, 0.0f },
+
+            // Strings & Brass
+            { "Solo Bowed Cello",     SynthGenre::RnB, SynthCategory::Strings, "Expressive warm bowed cello with natural vibrato",
+              WT::BowedCello, WT::LushString, 0.24f, 0, 0.0f, 2, 10.0f, 45.0f, 0, 4.0f, 400.0f, 0.0f, 20.0f, 18.0f, 0, 8.0f, 0, 2200.0f, 0.18f, 22.0f, 55.0f,
+              0.14f, 0.85f, 0.86f, 0.52f, 0.16f, 0.65f, 0.58f, 0.45f, 5.2f, 12.0f, 0, 0, 18.0f, 12.0f, 42.0f, 26.0f, true, 40.0f },
+            { "Cinematic Cello Ens",  SynthGenre::Trap, SynthCategory::Strings, "Wide dramatic low-string ensemble for movie-score trap",
+              WT::BowedCello, WT::BowedCello, 0.42f, -12, 6.0f, 5, 24.0f, 86.0f, 0, 6.0f, 500.0f, 0.0f, 20.0f, 24.0f, 0, 10.0f, 1, 1800.0f, 0.20f, 24.0f, 50.0f,
+              0.24f, 1.00f, 0.88f, 0.95f, 0.28f, 0.85f, 0.60f, 0.85f, 1.8f, 10.0f, 0, 0, 36.0f, 14.0f, 56.0f, 30.0f, false, 0.0f },
+            { "Stadium Brass Stab",   SynthGenre::Trap, SynthCategory::Strings, "Punchy blaring orchestral brass hit with fast swell",
+              WT::BrassHorn, WT::AnalogSaw, 0.34f, -12, 4.0f, 4, 22.0f, 78.0f, 0, 8.0f, 200.0f, 0.0f, 15.0f, 26.0f, 0, 6.0f, 0, 2800.0f, 0.24f, 56.0f, 70.0f,
+              0.028f, 0.42f, 0.78f, 0.32f, 0.035f, 0.34f, 0.48f, 0.28f, 1.2f, 6.0f, 0, 0, 24.0f, 14.0f, 38.0f, 46.0f, false, 0.0f },
+            { "Warm Horn Section",    SynthGenre::Afrobeats, SynthCategory::Strings, "Smooth soulful horn stabs for Afrobeats & R&B hooks",
+              WT::BrassHorn, WT::TapeSynth, 0.30f, 0, 4.0f, 3, 16.0f, 68.0f, 0, 6.0f, 250.0f, 0.0f, 15.0f, 14.0f, 0, 8.0f, 0, 2200.0f, 0.20f, 42.0f, 65.0f,
+              0.035f, 0.48f, 0.76f, 0.34f, 0.045f, 0.38f, 0.44f, 0.30f, 3.8f, 10.0f, 0, 0, 28.0f, 16.0f, 36.0f, 34.0f, false, 0.0f },
+
+            // Bells, Crystals & Experimental
+            { "Frozen Crystal Bell",  SynthGenre::Trap, SynthCategory::Plucks, "Sparkling prime-harmonic crystal glass bell with long tail",
+              WT::CrystalGlass, WT::GlassyBell, 0.40f, 12, 4.0f, 3, 12.0f, 74.0f, 4, 34.0f, 220.0f, 0.0f, 15.0f, 0.0f, 3, 12.0f, 0, 6800.0f, 0.14f, 28.0f, 75.0f,
+              0.001f, 0.85f, 0.0f, 0.95f, 0.001f, 0.42f, 0.0f, 0.55f, 1.4f, 10.0f, 0, 0, 22.0f, 42.0f, 62.0f, 8.0f, false, 0.0f },
+            { "Temple Metallic Gong", SynthGenre::Trap, SynthCategory::Pads, "Dark resonant metallic gong swell for intros & drops",
+              WT::MetallicGong, WT::MetallicFM, 0.46f, -12, 8.0f, 4, 24.0f, 88.0f, 2, 48.0f, 650.0f, 0.0f, 20.0f, 18.0f, 2, 16.0f, 3, 1600.0f, 0.38f, 30.0f, 60.0f,
+              0.015f, 1.80f, 0.18f, 2.20f, 0.020f, 1.20f, 0.25f, 1.60f, 0.35f, 34.0f, 1, 0, 32.0f, 38.0f, 78.0f, 32.0f, false, 0.0f },
+
+            // Acid, Growl & Leads
+            { "303 Acid Squelch",     SynthGenre::Trap, SynthCategory::Leads, "Classic resonant 303 acid lead with snappy filter envelope",
+              WT::AcidSquelch, WT::AnalogSaw, 0.22f, 0, 0.0f, 1, 0.0f, 15.0f, 0, 10.0f, 120.0f, 0.0f, 12.0f, 22.0f, 0, 4.0f, 1, 780.0f, 0.72f, 78.0f, 85.0f,
+              0.001f, 0.28f, 0.35f, 0.12f, 0.001f, 0.18f, 0.10f, 0.12f, 2.0f, 10.0f, 1, 0, 0.0f, 24.0f, 14.0f, 62.0f, true, 55.0f },
+            { "Neuro Sub Growl",      SynthGenre::Trap, SynthCategory::Leads, "Heavy vocal-growl bass lead with sub weight & grit",
+              WT::SubGrowl, WT::GrittyReese, 0.38f, 0, 6.0f, 3, 18.0f, 62.0f, 1, 24.0f, 220.0f, 0.0f, 15.0f, 45.0f, 2, 10.0f, 1, 920.0f, 0.52f, 64.0f, 70.0f,
+              0.004f, 0.45f, 0.76f, 0.20f, 0.004f, 0.32f, 0.35f, 0.18f, 1.6f, 42.0f, 1, 0, 18.0f, 12.0f, 14.0f, 72.0f, true, 48.0f },
+            { "Silky Brass Lead",     SynthGenre::RnB, SynthCategory::Leads, "Smooth mono horn-synth lead with expressive portamento",
+              WT::BrassHorn, WT::HollowFlute, 0.32f, 0, 4.0f, 2, 10.0f, 52.0f, 0, 6.0f, 240.0f, 0.0f, 15.0f, 0.0f, 0, 6.0f, 0, 2900.0f, 0.22f, 36.0f, 65.0f,
+              0.012f, 0.50f, 0.80f, 0.32f, 0.016f, 0.38f, 0.45f, 0.28f, 4.8f, 14.0f, 0, 0, 24.0f, 26.0f, 34.0f, 24.0f, true, 52.0f },
+
+            // =================================================================
+            // DYSTOPIAN CINEMATIC TRAP / R&B (Yeat / Don Toliver / James Blake / 2077 / Astroworld)
+            // =================================================================
+            { "2077 Dystopia Brass",  SynthGenre::Trap, SynthCategory::Strings, "Massive Blade Runner / Cyberpunk detuned brass swell with sub weight",
+              WT::BrassHorn, WT::GrittyReese, 0.42f, -12, 8.0f, 5, 34.0f, 92.0f, 1, 14.0f, 420.0f, 0.0f, 20.0f, 42.0f, 2, 14.0f, 1, 1450.0f, 0.34f, 68.0f, 60.0f,
+              0.18f, 0.90f, 0.86f, 1.10f, 0.24f, 0.75f, 0.52f, 0.95f, 0.45f, 28.0f, 1, 0, 42.0f, 26.0f, 76.0f, 58.0f, false, 0.0f },
+            { "Astroworld Cave Pad",  SynthGenre::Trap, SynthCategory::Pads, "Cavernous dark psychedelic Travis Scott pad with swirling phaser & reverb",
+              WT::TapeSynth, WT::ChoirEnsemble, 0.48f, -12, 7.0f, 5, 30.0f, 95.0f, 0, 8.0f, 650.0f, 0.0f, 20.0f, 24.0f, 0, 22.0f, 0, 1250.0f, 0.26f, 26.0f, 50.0f,
+              0.42f, 1.50f, 0.88f, 1.85f, 0.48f, 1.25f, 0.55f, 1.60f, 0.32f, 46.0f, 1, 0, 56.0f, 38.0f, 84.0f, 46.0f, false, 0.0f },
+            { "Yeat Rage Bell",       SynthGenre::Trap, SynthCategory::Plucks, "Aggressive metallic FM + Comb-resonated dystopian rage bell",
+              WT::MetallicGong, WT::CrystalGlass, 0.44f, 12, 6.0f, 3, 18.0f, 72.0f, 2, 68.0f, 220.0f, 0.0f, 15.0f, 16.0f, 3, 14.0f, 6, 2200.0f, 0.72f, 42.0f, 95.0f,
+              0.001f, 0.68f, 0.02f, 0.72f, 0.001f, 0.36f, 0.0f, 0.48f, 1.8f, 12.0f, 0, 0, 18.0f, 36.0f, 54.0f, 42.0f, false, 0.0f },
+            { "James Blake Choir",    SynthGenre::RnB, SynthCategory::Pads, "Haunting fragile pitch-drifting vocal choir with deep sub resonance",
+              WT::VocalFormantOo, WT::VocalFormantEe, 0.46f, 0, 5.0f, 5, 24.0f, 88.0f, 0, 4.0f, 550.0f, 0.0f, 20.0f, 32.0f, 1, 16.0f, 0, 2100.0f, 0.16f, 18.0f, 50.0f,
+              0.28f, 1.20f, 0.90f, 1.45f, 0.34f, 1.00f, 0.62f, 1.25f, 0.62f, 44.0f, 3, 0, 48.0f, 22.0f, 78.0f, 26.0f, false, 0.0f },
+            { "Don Toliver Drift",    SynthGenre::RnB, SynthCategory::Keys, "Wavy detuned lo-fi tape keys drenched in space & chorus",
+              WT::TapeSynth, WT::FmRhodes, 0.36f, 0, 11.0f, 4, 26.0f, 82.0f, 1, 14.0f, 280.0f, 0.0f, 18.0f, 18.0f, 0, 28.0f, 0, 1850.0f, 0.22f, 30.0f, 60.0f,
+              0.010f, 0.95f, 0.44f, 0.78f, 0.012f, 0.55f, 0.24f, 0.60f, 1.15f, 26.0f, 0, 0, 62.0f, 34.0f, 68.0f, 54.0f, false, 0.0f },
+            { "Future Toxic Arp",     SynthGenre::Trap, SynthCategory::Plucks, "Dark hypnotic comb-resonated plucked string for Future-style loops",
+              WT::AcousticPluck, WT::SitarTwang, 0.38f, 0, 5.0f, 2, 12.0f, 60.0f, 2, 24.0f, 140.0f, 0.0f, 14.0f, 10.0f, 2, 12.0f, 6, 1950.0f, 0.64f, 48.0f, 92.0f,
+              0.001f, 0.34f, 0.0f, 0.32f, 0.001f, 0.20f, 0.0f, 0.22f, 1.4f, 10.0f, 0, 0, 14.0f, 40.0f, 42.0f, 36.0f, false, 0.0f },
+            { "Cyberpunk Sub Swell",  SynthGenre::Trap, SynthCategory::Leads, "Gargantuan dystopian growling reese-sub with slow filter opening",
+              WT::SubGrowl, WT::AcidSquelch, 0.44f, -12, 9.0f, 4, 28.0f, 76.0f, 1, 18.0f, 320.0f, 0.0f, 18.0f, 58.0f, 2, 14.0f, 1, 680.0f, 0.54f, 62.0f, 65.0f,
+              0.12f, 0.80f, 0.88f, 0.48f, 0.18f, 0.65f, 0.42f, 0.40f, 0.55f, 38.0f, 1, 0, 28.0f, 14.0f, 36.0f, 74.0f, true, 85.0f },
+            { "Physical Glass Harp",  SynthGenre::RnB, SynthCategory::Plucks, "Physically-modeled waveguide glass harp with airy transient exciter",
+              WT::HarpPluck, WT::CrystalGlass, 0.42f, 12, 3.0f, 2, 10.0f, 68.0f, 4, 20.0f, 160.0f, 0.0f, 12.0f, 0.0f, 1, 24.0f, 6, 3200.0f, 0.78f, 34.0f, 98.0f,
+              0.001f, 0.78f, 0.0f, 0.88f, 0.001f, 0.42f, 0.0f, 0.52f, 1.2f, 8.0f, 0, 0, 22.0f, 38.0f, 68.0f, 14.0f, false, 0.0f },
+            { "Dystopian Cello Drone",SynthGenre::Trap, SynthCategory::Strings, "Dark bowed cello + pipe organ cinematic drone for intros & bridges",
+              WT::BowedCello, WT::PipeOrgan, 0.44f, -12, 6.0f, 5, 26.0f, 90.0f, 0, 6.0f, 550.0f, 0.0f, 20.0f, 30.0f, 2, 16.0f, 1, 1350.0f, 0.24f, 22.0f, 55.0f,
+              0.38f, 1.40f, 0.90f, 1.65f, 0.44f, 1.20f, 0.58f, 1.45f, 0.42f, 24.0f, 1, 0, 44.0f, 24.0f, 80.0f, 40.0f, false, 0.0f },
+            { "Neon Siren Lead",      SynthGenre::Trap, SynthCategory::Leads, "Wailing cyberpunk mono siren lead with glide, vibrato & huge delay",
+              WT::AcidSquelch, WT::VocalFormantEe, 0.38f, 0, 5.0f, 3, 18.0f, 70.0f, 2, 26.0f, 220.0f, 0.0f, 15.0f, 12.0f, 3, 12.0f, 3, 1850.0f, 0.48f, 44.0f, 75.0f,
+              0.025f, 0.55f, 0.86f, 0.48f, 0.030f, 0.42f, 0.52f, 0.40f, 5.4f, 18.0f, 0, 0, 28.0f, 48.0f, 66.0f, 44.0f, true, 110.0f },
+
+            // =================================================================
+            // WAVETABLE SCANNING & PHYSICAL MODELING SHOWCASE (+6)
+            // =================================================================
+            { "WT Morphing Prism",    SynthGenre::RnB, SynthCategory::Pads, "Continuous multi-frame wavetable scan from Glass -> Choir -> Brass",
+              WT::CrystalGlass, WT::BrassHorn, 0.50f, 0, 6.0f, 5, 24.0f, 92.0f, 1, 14.0f, 500.0f, 0.0f, 20.0f, 14.0f, 1, 18.0f, 0, 3400.0f, 0.24f, 28.0f, 60.0f,
+              0.28f, 1.30f, 0.88f, 1.50f, 0.32f, 1.10f, 0.60f, 1.35f, 0.42f, 82.0f, 3, 0, 48.0f, 32.0f, 74.0f, 22.0f, false, 0.0f },
+            { "WT Alien Vowel Bass",  SynthGenre::Trap, SynthCategory::Leads, "Talking wavetable scan from SubGrowl -> FormantEe with heavy bite",
+              WT::SubGrowl, WT::VocalFormantEe, 0.48f, -12, 4.0f, 3, 16.0f, 62.0f, 2, 28.0f, 200.0f, 0.0f, 16.0f, 46.0f, 2, 10.0f, 1, 1100.0f, 0.56f, 64.0f, 75.0f,
+              0.004f, 0.45f, 0.80f, 0.22f, 0.004f, 0.30f, 0.35f, 0.20f, 2.2f, 76.0f, 3, 0, 22.0f, 14.0f, 24.0f, 68.0f, true, 60.0f },
+            { "Phys Plucked Koto",    SynthGenre::Afrobeats, SynthCategory::Plucks, "Karplus-Strong physical waveguide koto string with organic pluck exciter",
+              WT::SitarTwang, WT::HarpPluck, 0.40f, 0, 2.0f, 2, 8.0f, 56.0f, 1, 16.0f, 100.0f, 0.0f, 12.0f, 0.0f, 1, 22.0f, 6, 2600.0f, 0.80f, 38.0f, 96.0f,
+              0.001f, 0.56f, 0.0f, 0.64f, 0.001f, 0.28f, 0.0f, 0.36f, 1.2f, 8.0f, 0, 0, 14.0f, 28.0f, 48.0f, 16.0f, false, 0.0f },
+            { "Phys Bowed Glass Tube",SynthGenre::RnB, SynthCategory::Strings, "Hollow negative-comb physical glass tube resonance with airy bow breath",
+              WT::HollowFlute, WT::CrystalGlass, 0.45f, 0, 4.0f, 3, 14.0f, 76.0f, 0, 10.0f, 420.0f, 0.0f, 18.0f, 0.0f, 1, 32.0f, 7, 2200.0f, 0.76f, 24.0f, 96.0f,
+              0.18f, 1.10f, 0.84f, 1.15f, 0.22f, 0.85f, 0.58f, 0.95f, 3.8f, 14.0f, 0, 0, 32.0f, 28.0f, 72.0f, 12.0f, false, 0.0f },
+            { "Phys Steel Marimba",   SynthGenre::Afrobeats, SynthCategory::Plucks, "Physical waveguide mallet percussion with woody knock & metallic ring",
+              WT::WoodyMarimba, WT::KalimbaTine, 0.36f, 0, 0.0f, 1, 4.0f, 40.0f, 2, 24.0f, 75.0f, 0.0f, 10.0f, 0.0f, 1, 28.0f, 6, 3100.0f, 0.74f, 42.0f, 96.0f,
+              0.001f, 0.34f, 0.0f, 0.32f, 0.001f, 0.18f, 0.0f, 0.20f, 1.0f, 6.0f, 0, 0, 8.0f, 24.0f, 34.0f, 14.0f, false, 0.0f },
+            { "WT Cyber Riser Sweep", SynthGenre::Trap, SynthCategory::Pads, "Dramatic scanning wavetable tension sweep from AnalogSaw -> MetallicGong",
+              WT::AnalogSaw, WT::MetallicGong, 0.50f, 12, 12.0f, 5, 38.0f, 96.0f, 2, 42.0f, 900.0f, 0.0f, 20.0f, 22.0f, 2, 24.0f, 3, 1800.0f, 0.52f, 48.0f, 70.0f,
+              0.65f, 1.80f, 0.92f, 1.90f, 0.75f, 1.50f, 0.68f, 1.65f, 0.25f, 90.0f, 3, 0, 44.0f, 42.0f, 82.0f, 48.0f, false, 0.0f }
+        };
+
+        for (const auto& spec : expandedSpecs) {
+            out.push_back(buildPreset(spec));
+        }
 
         return out;
     }();

@@ -59,12 +59,22 @@ set(ANGELDAW_CORE_SOURCES
     src/audio/native/devices/ModulationSuiteDevice.cpp
     src/audio/native/devices/MultiCompDevice.cpp
     src/audio/native/devices/NoiseGateDevice.cpp
+    src/audio/native/devices/TransientShaperDevice.cpp
+    src/audio/native/devices/StereoImagerDevice.cpp
+    src/audio/native/devices/TapeColorDevice.cpp
+    src/audio/native/devices/GranularCloudDevice.cpp
+    src/audio/native/devices/FreqShifterDevice.cpp
+    src/audio/native/devices/DeEsserDevice.cpp
+    src/audio/native/devices/VocalDoublerDevice.cpp
+    src/audio/native/devices/DuckShaperDevice.cpp
     src/audio/native/devices/OttMultibandDevice.cpp
     src/audio/native/devices/TruePeakLimiterDevice.cpp
     src/audio/native/devices/DynamicEqDevice.cpp
     src/audio/native/devices/RoarDistortionDevice.cpp
     src/audio/native/devices/MultiDelayDevice.cpp
     src/audio/native/devices/MultiReverbDevice.cpp
+    src/audio/native/devices/MidiFxNativeDevices.cpp
+    src/audio/native/devices/NewNativeFxDevices.cpp
     src/audio/AudioCache.cpp
     src/audio/TransportEngine.cpp
     src/audio/WarpEngine.cpp
@@ -98,7 +108,7 @@ target_compile_definitions(AngelDawCore PUBLIC
     JUCE_PLUGINHOST_VST3=1
     JUCE_DISPLAY_SPLASH_SCREEN=0
     JUCE_APPLICATION_NAME_STRING="AngelDaw"
-    JUCE_APPLICATION_VERSION_STRING="1.0.0-rc2"
+    JUCE_APPLICATION_VERSION_STRING="1.0.0"
 )
 
 if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/asiosdk/common/iasiodrv.h")
@@ -145,8 +155,12 @@ target_link_libraries(AngelDawCore PUBLIC
     signalsmith_stretch_lib
     clap_headers
     juce::juce_recommended_config_flags
-    juce::juce_recommended_lto_flags
 )
+
+option(ANGELDAW_ENABLE_LTO "Enable parallel LTO (slower link, enable for final distribution builds)" OFF)
+if(ANGELDAW_ENABLE_LTO)
+    target_link_libraries(AngelDawCore PUBLIC juce::juce_recommended_lto_flags)
+endif()
 
 # ==============================================================================
 # GUI Application: AngelDaw
@@ -160,6 +174,7 @@ juce_add_gui_app(AngelDaw
 target_sources(AngelDaw PRIVATE
     src/main.cpp
     src/app/AngelDawApplication.cpp
+    src/app/AgentBridge.cpp
     src/app/MainWindow.cpp
     src/ui/theme/AngelDawLookAndFeel.cpp
     src/ui/theme/WindowChromeHelper.cpp
@@ -191,6 +206,7 @@ target_sources(AngelDaw PRIVATE
     src/ui/native/RoarDistortionUi.cpp
     src/ui/native/MultiDelayUi.cpp
     src/ui/native/MultiReverbUi.cpp
+    src/ui/native/ExtendedFxUis.cpp
     src/ui/bottom/InlineDeviceVisualizers.cpp
     src/ui/bottom/InlinePluginSlot.cpp
     src/ui/bottom/FxGroupSlot.cpp
@@ -247,3 +263,4 @@ angeldaw_add_test(TestV1ReleaseBlockersSuite tests/TestV1ReleaseBlockersSuite.cp
 angeldaw_add_test(TestVocalTuningSuite tests/TestVocalTuningSuite.cpp)
 angeldaw_add_test(TestMidiScaleChordSuite tests/TestMidiScaleChordSuite.cpp)
 angeldaw_add_test(TestAudioCleanupSuite tests/TestAudioCleanupSuite.cpp)
+angeldaw_add_test(TestMidiFxSuite tests/TestMidiFxSuite.cpp)

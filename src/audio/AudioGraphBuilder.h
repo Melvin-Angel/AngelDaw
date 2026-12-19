@@ -7,6 +7,7 @@
 #include "TransportEngine.h"
 #include "dsp/DrumRackProcessor.h"
 #include "dsp/FallbackSynth.h"
+#include "dsp/ParallelRackProcessor.h"
 #include "dsp/UtilityProcessor.h"
 
 #include <array>
@@ -163,6 +164,21 @@ struct RuntimeMidiCC {
     float value = 0.0f;
 };
 
+struct RuntimeModulator {
+    ModulatorSource source = ModulatorSource::Manual;
+    bool tempoSync = true;
+    float rateHz = 1.0f;
+    float syncBeats = 1.0f;
+    float depth = 0.0f;
+    float baseValue = 0.5f;
+    double phase = 0.0;
+    float envState = 0.0f;
+    int targetSlotIndex = -1;
+    int paramIndex = 0;
+    float minNormalized = 0.0f;
+    float maxNormalized = 1.0f;
+};
+
 struct AudioBusNode {
     std::string trackId;
     uint64_t trackIdHash = 0;
@@ -192,6 +208,16 @@ struct AudioBusNode {
     std::vector<std::unique_ptr<AudioBusSend>> sends;
     std::vector<std::unique_ptr<AudioPluginSlotRuntime>> plugins;
     UtilityProcessor utility;
+    bool multibandSplitEnabled = false;
+    float mbLowMidHz = 180.0f;
+    float mbMidHighHz = 3200.0f;
+    float mbLowGain = 1.0f;
+    float mbMidGain = 1.0f;
+    float mbHighGain = 1.0f;
+    ParallelRackProcessor parallelRackDsp;
+    juce::AudioBuffer<float> mbLowBuf;
+    juce::AudioBuffer<float> mbMidBuf;
+    juce::AudioBuffer<float> mbHighBuf;
     FallbackSynth fallbackSynth;
     bool hasHostedInstrument = false;
 
@@ -209,6 +235,7 @@ struct AudioBusNode {
     std::vector<RuntimeAutomationPoint> volumeAutomation;
     std::vector<RuntimeAutomationPoint> panAutomation;
     std::vector<RuntimeParamAutomation> paramAutomations;
+    std::vector<RuntimeModulator> modulators;
     juce::MidiBuffer trackMidi;
     std::array<bool, 128> activeScheduledNotes{};
 

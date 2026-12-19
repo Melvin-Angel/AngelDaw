@@ -66,6 +66,7 @@ public:
     void prepareAllInstancesForOffline(double sampleRate, int blockSize, bool nonRealtime);
     std::shared_ptr<juce::AudioPluginInstance> getSlotInstance(const std::string& slotId) const;
     void removeSlotInstance(const std::string& slotId);
+    void clearAllSlotInstances();
 
     void setSandboxingEnabled(bool enabled) noexcept { sandboxingEnabled_.store(enabled, std::memory_order_relaxed); }
     bool isSandboxingEnabled() const noexcept { return sandboxingEnabled_.load(std::memory_order_relaxed); }

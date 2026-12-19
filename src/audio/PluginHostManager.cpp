@@ -810,6 +810,11 @@ void PluginHostManager::removeSlotInstance(const std::string& slotId) {
     activeInstances_.erase(slotId);
 }
 
+void PluginHostManager::clearAllSlotInstances() {
+    std::lock_guard<std::mutex> lock(activeInstancesMutex_);
+    activeInstances_.clear();
+}
+
 std::string PluginHostManager::savePluginStateBase64(juce::AudioPluginInstance& instance) {
     juce::MemoryBlock mb;
     instance.getStateInformation(mb);

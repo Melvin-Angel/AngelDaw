@@ -157,14 +157,15 @@ void NativeDeviceStripView::resized() {
     b.removeFromTop(4);
 
     if (miniVisualizer_) {
-        miniVisualizer_->setBounds(b.removeFromTop(42));
-        b.removeFromTop(4);
+        const int vizH = (getHeight() < 168) ? 30 : 40;
+        miniVisualizer_->setBounds(b.removeFromTop(vizH));
+        b.removeFromTop(3);
     }
 
     if (!coreKnobs_.empty()) {
         const int kw = b.getWidth() / static_cast<int>(coreKnobs_.size());
         for (auto& k : coreKnobs_) {
-            k->setBounds(b.removeFromLeft(kw).reduced(2, 0));
+            k->setBounds(b.removeFromLeft(kw).reduced(1, 0));
         }
     }
 }

@@ -52,10 +52,20 @@ public:
         float startNorm = 0.0f;
         float endNorm = 1.0f;
         bool loopEnabled = false;
+        int loopMode = 0; // 0=Off, 1=Forward, 2=PingPong
+        float loopCrossfadeMs = 5.0f;
         float loopStartNorm = 0.0f;
         float loopEndNorm = 1.0f;
         bool reverse = false;
         bool oneShot = false;
+        int chokeGroup = 0;
+        int velFadeLow = 0;
+        int velFadeHigh = 0;
+        int keyFadeLow = 0;
+        int keyFadeHigh = 0;
+        int seqPosition = 1;
+        int seqLength = 1;
+        bool releaseTrigger = false;
     };
 
     MultiSamplerDevice();
@@ -67,6 +77,9 @@ public:
     juce::Colour getAccentColour() const override;
     bool isNativeInstrument() const override { return true; }
 
+    std::vector<FactoryPreset> getFactoryPresets() const override;
+    void loadStarterPreset(int index);
+
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
 
@@ -74,6 +87,8 @@ public:
     // Message-Thread Zone Management & Auto-Mapping
     // -------------------------------------------------------------------------
     void addSampleFiles(const std::vector<juce::File>& files, int dropKey = -1, int dropVel = -1);
+    bool loadSfzFile(const juce::File& sfzFile);
+    bool loadKitManifest(const juce::File& jsonFile);
     void autoMapByPitch();
     void autoMapChromatically(int startMidi = 36);
     void autoMapVelocityLayers();
@@ -133,10 +148,16 @@ private:
     uint32_t rngState_ = 0x9E3779B9u;
     std::atomic<int> lastTriggeredZoneId_{-1};
 
-    // Lock-free single-slot UI audition trigger
-    std::atomic<int> pendingPreviewNoteOn_{-1};
-    std::atomic<int> pendingPreviewVel_{100};
-    std::atomic<int> pendingPreviewNoteOff_{-1};
+    // Lock-free 32-event SPSC UI audition queue
+    struct PreviewEvent {
+        int midiNote = 60;
+        int vel127 = 100;
+        bool isNoteOn = true;
+    };
+    static constexpr int kPreviewQueueSize = 32;
+    std::array<PreviewEvent, kPreviewQueueSize> previewQueue_{};
+    std::atomic<int> previewWritePos_{0};
+    std::atomic<int> previewReadPos_{0};
 };
 
 } // namespace angeldaw

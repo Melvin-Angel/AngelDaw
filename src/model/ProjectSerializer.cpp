@@ -200,7 +200,27 @@ json serializeDeviceGroups(const std::vector<DeviceGroupModel>& groups) {
                 {"name", mk.name},
                 {"colorHex", mk.colorHex},
                 {"normalizedValue", mk.normalizedValue},
+                {"modSource", static_cast<int>(mk.modSource)},
+                {"modTempoSync", mk.modTempoSync},
+                {"modRateHz", mk.modRateHz},
+                {"modSyncBeats", mk.modSyncBeats},
+                {"modDepth", mk.modDepth},
                 {"mappings", mappingsArr}
+            });
+        }
+        json snapsArr = json::array();
+        for (const auto& sn : g.macroSnapshots) {
+            snapsArr.push_back({ {"name", sn.name}, {"macroValues", sn.macroValues} });
+        }
+        json parArr = json::array();
+        for (const auto& ch : g.parallelChains) {
+            parArr.push_back({
+                {"id", ch.id}, {"name", ch.name}, {"gainDb", ch.gainDb}, {"pan", ch.pan},
+                {"mute", ch.mute}, {"solo", ch.solo},
+                {"chainSelectLow", ch.chainSelectLow}, {"chainSelectHigh", ch.chainSelectHigh},
+                {"keyLow", ch.keyLow}, {"keyHigh", ch.keyHigh},
+                {"velLow", ch.velLow}, {"velHigh", ch.velHigh},
+                {"childDevices", serializePluginSlots(ch.childDevices)}
             });
         }
         groupsArr.push_back({
@@ -212,6 +232,13 @@ json serializeDeviceGroups(const std::vector<DeviceGroupModel>& groups) {
             {"macrosVisible", g.macrosVisible},
             {"visibleMacroCount", g.visibleMacroCount},
             {"insertIndex", g.insertIndex},
+            {"routingMode", static_cast<int>(g.routingMode)},
+            {"isInstrumentRack", g.isInstrumentRack},
+            {"chainSelector", g.chainSelector},
+            {"lowMidSplitHz", g.lowMidSplitHz},
+            {"midHighSplitHz", g.midHighSplitHz},
+            {"parallelChains", parArr},
+            {"macroSnapshots", snapsArr},
             {"childDevices", serializePluginSlots(g.childDevices)},
             {"macros", macrosArr}
         });
@@ -232,6 +259,40 @@ std::vector<DeviceGroupModel> deserializeDeviceGroups(const json& arr) {
         g.macrosVisible = gj.value("macrosVisible", true);
         g.visibleMacroCount = std::clamp(gj.value("visibleMacroCount", 8), 4, 16);
         g.insertIndex = gj.value("insertIndex", -1);
+        g.routingMode = static_cast<DeviceGroupRoutingMode>(std::clamp(gj.value("routingMode", 0), 0, 2));
+        g.isInstrumentRack = gj.value("isInstrumentRack", false);
+        g.chainSelector = std::clamp(gj.value("chainSelector", 0.0f), 0.0f, 127.0f);
+        g.lowMidSplitHz = std::clamp(gj.value("lowMidSplitHz", 180.0f), 40.0f, 2000.0f);
+        g.midHighSplitHz = std::clamp(gj.value("midHighSplitHz", 3200.0f), 400.0f, 14000.0f);
+        if (gj.contains("parallelChains") && gj.at("parallelChains").is_array()) {
+            for (const auto& pj : gj.at("parallelChains")) {
+                ParallelChainModel ch;
+                ch.id = pj.value("id", "");
+                ch.name = pj.value("name", "Chain");
+                ch.gainDb = pj.value("gainDb", 0.0f);
+                ch.pan = pj.value("pan", 0.0f);
+                ch.mute = pj.value("mute", false);
+                ch.solo = pj.value("solo", false);
+                ch.chainSelectLow = std::clamp(pj.value("chainSelectLow", 0), 0, 127);
+                ch.chainSelectHigh = std::clamp(pj.value("chainSelectHigh", 127), 0, 127);
+                ch.keyLow = std::clamp(pj.value("keyLow", 0), 0, 127);
+                ch.keyHigh = std::clamp(pj.value("keyHigh", 127), 0, 127);
+                ch.velLow = std::clamp(pj.value("velLow", 1), 1, 127);
+                ch.velHigh = std::clamp(pj.value("velHigh", 127), 1, 127);
+                if (pj.contains("childDevices")) ch.childDevices = deserializePluginSlots(pj.at("childDevices"));
+                g.parallelChains.push_back(std::move(ch));
+            }
+        }
+        if (gj.contains("macroSnapshots") && gj.at("macroSnapshots").is_array()) {
+            for (const auto& snj : gj.at("macroSnapshots")) {
+                MacroSnapshotModel sn;
+                sn.name = snj.value("name", "A");
+                if (snj.contains("macroValues") && snj.at("macroValues").is_array()) {
+                    sn.macroValues = snj.at("macroValues").get<std::vector<float>>();
+                }
+                g.macroSnapshots.push_back(std::move(sn));
+            }
+        }
         if (gj.contains("childDevices")) {
             g.childDevices = deserializePluginSlots(gj.at("childDevices"));
         }
@@ -242,6 +303,12 @@ std::vector<DeviceGroupModel> deserializeDeviceGroups(const json& arr) {
                 mk.name = mj.value("name", "");
                 mk.colorHex = mj.value("colorHex", "#4EA8A1");
                 mk.normalizedValue = std::clamp(mj.value("normalizedValue", 0.5f), 0.0f, 1.0f);
+                mk.modSource = static_cast<ModulatorSource>(
+                    std::clamp(mj.value("modSource", 0), 0, static_cast<int>(ModulatorSource::EnvFollower)));
+                mk.modTempoSync = mj.value("modTempoSync", true);
+                mk.modRateHz = std::clamp(mj.value("modRateHz", 1.0f), 0.01f, 50.0f);
+                mk.modSyncBeats = std::clamp(mj.value("modSyncBeats", 1.0f), 0.0625f, 32.0f);
+                mk.modDepth = std::clamp(mj.value("modDepth", 0.0f), -1.0f, 1.0f);
                 if (mj.contains("mappings") && mj.at("mappings").is_array()) {
                     for (const auto& mpj : mj.at("mappings")) {
                         MacroMapping mp;
@@ -1267,9 +1334,48 @@ bool ProjectSerializer::loadAutosave(const std::filesystem::path& autosaveDir,
     return true;
 }
 
+bool ProjectSerializer::collectAllAndSave(ProjectModel& project, const std::filesystem::path& projectFolder) {
+    std::error_code ec;
+    const auto samplesDir = projectFolder / "samples";
+    std::filesystem::create_directories(samplesDir, ec);
+
+    auto consolidatePath = [&](std::string& pathStr) {
+        if (pathStr.empty()) return;
+        std::filesystem::path src(pathStr);
+        if (!std::filesystem::exists(src, ec)) {
+            const auto resolved = resolveRelativePath(projectFolder, pathStr);
+            if (std::filesystem::exists(resolved, ec)) src = resolved;
+            else return;
+        }
+        const auto dst = samplesDir / src.filename();
+        if (src != dst && !std::filesystem::exists(dst, ec)) {
+            std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
+        }
+        pathStr = toPortableRelativePath(projectFolder, dst);
+    };
+
+    for (auto& t : project.tracks) {
+        for (auto& ac : t.audioClips) {
+            consolidatePath(ac.relativeFilePath);
+        }
+        for (auto& tl : t.takeLanes) {
+            for (auto& ac : tl.audioClips) {
+                consolidatePath(ac.relativeFilePath);
+            }
+        }
+        for (auto& slot : t.drumRack.slots) {
+            consolidatePath(slot.sampleFilePath);
+        }
+    }
+
+    return saveProject(project, projectFolder);
+}
+
 bool ProjectSerializer::hasRecoverableAutosave(const std::filesystem::path& appDataDir) {
-    return std::filesystem::exists(appDataDir / "session_lock.json") &&
-           std::filesystem::exists(appDataDir / "autosave" / "project.angeldaw.json");
+    const bool hasLock = std::filesystem::exists(appDataDir / "session_lock.json");
+    const bool hasAuto = std::filesystem::exists(appDataDir / "autosave" / "project.angeldaw.json") ||
+                         std::filesystem::exists(appDataDir / "Autosave" / "project.angeldaw.json");
+    return hasLock && hasAuto;
 }
 
 void ProjectSerializer::writeSessionLock(const std::filesystem::path& appDataDir) {
@@ -1285,6 +1391,7 @@ void ProjectSerializer::clearSessionLockAndAutosave(const std::filesystem::path&
     std::error_code ec;
     std::filesystem::remove(appDataDir / "session_lock.json", ec);
     std::filesystem::remove_all(appDataDir / "autosave", ec);
+    std::filesystem::remove_all(appDataDir / "Autosave", ec);
 }
 
 } // namespace angeldaw

@@ -315,6 +315,91 @@ void WarpEngine::processOffline(const juce::AudioBuffer<float>& source,
                    sourceBpm, targetBpm, pitchSemitones, mode, {});
 }
 
+namespace {
+
+juce::AudioBuffer<float> resampleBufferCubic(const juce::AudioBuffer<float>& src,
+                                             double srcSr,
+                                             double dstSr) {
+    const int inSamples = src.getNumSamples();
+    const int channels = src.getNumChannels();
+    if (inSamples <= 0 || channels <= 0 || srcSr <= 0.0 || dstSr <= 0.0) {
+        return juce::AudioBuffer<float>(std::max(1, channels), 1);
+    }
+    const double ratio = dstSr / srcSr;
+    const int outSamples = std::max(1, static_cast<int>(std::llround(static_cast<double>(inSamples) * ratio)));
+    juce::AudioBuffer<float> out(channels, outSamples);
+    const double invRatio = srcSr / dstSr;
+
+    for (int ch = 0; ch < channels; ++ch) {
+        const float* s = src.getReadPointer(ch);
+        float* d = out.getWritePointer(ch);
+        for (int i = 0; i < outSamples; ++i) {
+            const double pos = static_cast<double>(i) * invRatio;
+            const int i1 = std::clamp(static_cast<int>(pos), 0, inSamples - 1);
+            const int i0 = std::max(0, i1 - 1);
+            const int i2 = std::min(inSamples - 1, i1 + 1);
+            const int i3 = std::min(inSamples - 1, i1 + 2);
+            const float t = static_cast<float>(pos - static_cast<double>(i1));
+            const float y0 = s[i0], y1 = s[i1], y2 = s[i2], y3 = s[i3];
+            const float c0 = y1;
+            const float c1 = 0.5f * (y2 - y0);
+            const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+            const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+            const float v = ((c3 * t + c2) * t + c1) * t + c0;
+            d[i] = std::isfinite(v) ? v : 0.0f;
+        }
+    }
+    return out;
+}
+
+void stretchLatencyCompensated(signalsmith::stretch::SignalsmithStretch<float>& stretcher,
+                               const juce::AudioBuffer<float>& inBuf,
+                               juce::AudioBuffer<float>& outBuf,
+                               int channels,
+                               double sampleRate,
+                               int pitchSemitones) {
+    const int inSamples = inBuf.getNumSamples();
+    const int outSamples = outBuf.getNumSamples();
+    if (inSamples <= 0 || outSamples <= 0 || channels <= 0) {
+        outBuf.clear();
+        return;
+    }
+
+    stretcher.presetDefault(channels, static_cast<float>(sampleRate));
+    stretcher.reset();
+    stretcher.setTransposeSemitones(static_cast<float>(pitchSemitones));
+
+    const int inLat = std::max(0, stretcher.inputLatency());
+    const int outLat = std::max(0, stretcher.outputLatency());
+
+    juce::AudioBuffer<float> paddedIn(channels, inSamples + inLat);
+    paddedIn.clear();
+    for (int ch = 0; ch < channels; ++ch) {
+        paddedIn.copyFrom(ch, 0, inBuf, ch, 0, inSamples);
+    }
+
+    juce::AudioBuffer<float> paddedOut(channels, outSamples + outLat);
+    paddedOut.clear();
+
+    std::vector<const float*> inPtrs(static_cast<size_t>(channels));
+    std::vector<float*> outPtrs(static_cast<size_t>(channels));
+    for (int ch = 0; ch < channels; ++ch) {
+        inPtrs[static_cast<size_t>(ch)] = paddedIn.getReadPointer(ch);
+        outPtrs[static_cast<size_t>(ch)] = paddedOut.getWritePointer(ch);
+    }
+    stretcher.process(inPtrs.data(), inSamples + inLat, outPtrs.data(), outSamples + outLat);
+
+    for (int ch = 0; ch < channels; ++ch) {
+        const float* src = paddedOut.getReadPointer(ch, outLat);
+        float* dst = outBuf.getWritePointer(ch);
+        for (int i = 0; i < outSamples; ++i) {
+            dst[i] = std::isfinite(src[i]) ? src[i] : 0.0f;
+        }
+    }
+}
+
+} // namespace
+
 void WarpEngine::processOffline(const juce::AudioBuffer<float>& source,
                                 juce::AudioBuffer<float>& dest,
                                 double sourceSampleRate,
@@ -324,18 +409,33 @@ void WarpEngine::processOffline(const juce::AudioBuffer<float>& source,
                                 int pitchSemitones,
                                 WarpMode mode,
                                 const std::vector<WarpMarker>& warpMarkers) {
-    const int inSamples = source.getNumSamples();
+    const int rawInSamples = source.getNumSamples();
     const int channels = std::min(source.getNumChannels(), dest.getNumChannels());
-    if (inSamples <= 0 || channels <= 0 || sourceSampleRate <= 0.0 || destSampleRate <= 0.0) {
+    if (rawInSamples <= 0 || channels <= 0 || sourceSampleRate <= 0.0 || destSampleRate <= 0.0) {
         dest.clear();
         return;
     }
+
+    // Resample source to destSampleRate first so all downstream warp/stretch/slice
+    // algorithms operate at a single consistent sample rate without pitch drift.
+    juce::AudioBuffer<float> resampledStorage;
+    const bool needsResample = std::abs(sourceSampleRate - destSampleRate) >= 1.0;
+    const juce::AudioBuffer<float>& workSrc = needsResample
+        ? (resampledStorage = resampleBufferCubic(source, sourceSampleRate, destSampleRate))
+        : source;
+    const int inSamples = workSrc.getNumSamples();
+    const double srScale = needsResample ? (destSampleRate / sourceSampleRate) : 1.0;
 
     const bool hasManualMarkers = std::any_of(warpMarkers.begin(), warpMarkers.end(),
                                               [](const WarpMarker& m) { return !m.isAutoDetected; });
 
     if (hasManualMarkers && !warpMarkers.empty()) {
         std::vector<WarpMarker> sorted = warpMarkers;
+        if (needsResample) {
+            for (auto& m : sorted) {
+                m.sourceSample = static_cast<int64_t>(std::llround(static_cast<double>(m.sourceSample) * srScale));
+            }
+        }
         std::sort(sorted.begin(), sorted.end(),
                   [](const WarpMarker& a, const WarpMarker& b) {
                       return a.sourceSample < b.sourceSample;
@@ -343,7 +443,7 @@ void WarpEngine::processOffline(const juce::AudioBuffer<float>& source,
 
         const double safeSourceBpm = std::max(20.0, sourceBpm);
         const double safeTargetBpm = std::max(20.0, targetBpm);
-        const double srcSamplesPerBeat = (sourceSampleRate * 60.0) / safeSourceBpm;
+        const double srcSamplesPerBeat = (destSampleRate * 60.0) / safeSourceBpm;
         const double dstSamplesPerBeat = (destSampleRate * 60.0) / safeTargetBpm;
 
         // Ensure anchor at start (0, 0) and end (inSamples, endBeat)
@@ -374,7 +474,7 @@ void WarpEngine::processOffline(const juce::AudioBuffer<float>& source,
 
             juce::AudioBuffer<float> sliceIn(channels, spanIn);
             for (int ch = 0; ch < channels; ++ch) {
-                sliceIn.copyFrom(ch, 0, source, ch, static_cast<int>(s0), spanIn);
+                sliceIn.copyFrom(ch, 0, workSrc, ch, static_cast<int>(s0), spanIn);
             }
 
             juce::AudioBuffer<float> sliceOut(channels, spanOut);
@@ -393,15 +493,7 @@ void WarpEngine::processOffline(const juce::AudioBuffer<float>& source,
                     }
                 }
             } else {
-                impl_->stretcher.presetDefault(channels, static_cast<float>(destSampleRate));
-                impl_->stretcher.setTransposeSemitones(static_cast<float>(pitchSemitones));
-                std::vector<const float*> inPtrs(static_cast<size_t>(channels));
-                std::vector<float*> outPtrs(static_cast<size_t>(channels));
-                for (int ch = 0; ch < channels; ++ch) {
-                    inPtrs[static_cast<size_t>(ch)] = sliceIn.getReadPointer(ch);
-                    outPtrs[static_cast<size_t>(ch)] = sliceOut.getWritePointer(ch);
-                }
-                impl_->stretcher.process(inPtrs.data(), spanIn, outPtrs.data(), spanOut);
+                stretchLatencyCompensated(impl_->stretcher, sliceIn, sliceOut, channels, destSampleRate, pitchSemitones);
             }
 
             const int fade = std::min(xfadeSamples, spanOut / 4);
@@ -422,34 +514,61 @@ void WarpEngine::processOffline(const juce::AudioBuffer<float>& source,
     }
 
     const double tempoRatio = std::clamp(sourceBpm / std::max(1.0, targetBpm), 0.25, 4.0);
-    const int outSamples = std::max(1, static_cast<int>(std::round(inSamples * tempoRatio * (destSampleRate / sourceSampleRate))));
+    const int outSamples = std::max(1, static_cast<int>(std::round(static_cast<double>(inSamples) * tempoRatio)));
     dest.setSize(channels, outSamples, false, true, false);
 
-    if (mode == WarpMode::Repitch) {
-        // Linear/Hermite resampling locked to tempo ratio
+    // Fast path: pure sample-rate conversion with no tempo change and no pitch shift
+    if (std::abs(tempoRatio - 1.0) < 1e-4 && pitchSemitones == 0) {
         for (int ch = 0; ch < channels; ++ch) {
-            const float* src = source.getReadPointer(ch);
+            dest.copyFrom(ch, 0, workSrc, ch, 0, std::min(inSamples, outSamples));
+        }
+        return;
+    }
+
+    if (mode == WarpMode::Repitch) {
+        // Resampling locked to tempo ratio (plus optional pitchSemitones if set)
+        const double pitchFactor = (pitchSemitones != 0) ? std::pow(2.0, static_cast<double>(pitchSemitones) / 12.0) : 1.0;
+        const double step = (static_cast<double>(inSamples) / static_cast<double>(outSamples)) * pitchFactor;
+        for (int ch = 0; ch < channels; ++ch) {
+            const float* src = workSrc.getReadPointer(ch);
             float* dst = dest.getWritePointer(ch);
             for (int i = 0; i < outSamples; ++i) {
-                const double pos = (static_cast<double>(i) / static_cast<double>(outSamples)) * static_cast<double>(inSamples - 1);
-                const int idx0 = static_cast<int>(pos);
-                const int idx1 = std::min(idx0 + 1, inSamples - 1);
-                const float frac = static_cast<float>(pos - idx0);
-                dst[i] = src[idx0] + frac * (src[idx1] - src[idx0]);
+                const double pos = static_cast<double>(i) * step;
+                if (pos >= static_cast<double>(inSamples - 1)) {
+                    dst[i] = 0.0f;
+                    continue;
+                }
+                const int i1 = std::clamp(static_cast<int>(pos), 0, inSamples - 1);
+                const int i0 = std::max(0, i1 - 1);
+                const int i2 = std::min(inSamples - 1, i1 + 1);
+                const int i3 = std::min(inSamples - 1, i1 + 2);
+                const float t = static_cast<float>(pos - static_cast<double>(i1));
+                const float y0 = src[i0], y1 = src[i1], y2 = src[i2], y3 = src[i3];
+                const float c0 = y1;
+                const float c1 = 0.5f * (y2 - y0);
+                const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+                const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+                const float v = ((c3 * t + c2) * t + c1) * t + c0;
+                dst[i] = std::isfinite(v) ? v : 0.0f;
             }
         }
         return;
     }
 
     if (mode == WarpMode::Beats) {
-        // Transient-preserving slice/windowed playback
-        auto markers = detectTransients(source, sourceSampleRate, sourceBpm);
+        // Transient-preserving slice/windowed playback without overlapping/clipping slices
+        auto markers = detectTransients(workSrc, destSampleRate, sourceBpm);
         dest.clear();
         for (size_t m = 0; m < markers.size(); ++m) {
             const int64_t srcStart = markers[m].sourceSample;
             const int64_t srcEnd = (m + 1 < markers.size()) ? markers[m + 1].sourceSample : inSamples;
-            const int64_t segLen = std::max<int64_t>(0, srcEnd - srcStart);
-            const int64_t dstStart = static_cast<int64_t>(std::round(srcStart * tempoRatio * (destSampleRate / sourceSampleRate)));
+            const int64_t rawSegLen = std::max<int64_t>(0, srcEnd - srcStart);
+            const int64_t dstStart = static_cast<int64_t>(std::round(static_cast<double>(srcStart) * tempoRatio));
+            const int64_t nextDstStart = (m + 1 < markers.size())
+                ? static_cast<int64_t>(std::round(static_cast<double>(markers[m + 1].sourceSample) * tempoRatio))
+                : outSamples;
+            const int64_t maxSlotLen = std::max<int64_t>(0, nextDstStart - dstStart);
+            const int64_t segLen = std::min(rawSegLen, maxSlotLen);
             const int fadeLen = static_cast<int>(std::min<int64_t>(64, segLen / 4));
             for (int64_t k = 0; k < segLen; ++k) {
                 const int64_t dIdx = dstStart + k;
@@ -458,24 +577,20 @@ void WarpEngine::processOffline(const juce::AudioBuffer<float>& source,
                 if (fadeLen > 0 && k < fadeLen) env = static_cast<float>(k) / static_cast<float>(fadeLen);
                 else if (fadeLen > 0 && k > segLen - fadeLen) env = static_cast<float>(segLen - k) / static_cast<float>(fadeLen);
                 for (int ch = 0; ch < channels; ++ch) {
-                    dest.addSample(ch, static_cast<int>(dIdx), source.getSample(ch, static_cast<int>(srcStart + k)) * env);
+                    dest.addSample(ch, static_cast<int>(dIdx), workSrc.getSample(ch, static_cast<int>(srcStart + k)) * env);
                 }
             }
+        }
+        if (pitchSemitones != 0) {
+            juce::AudioBuffer<float> pitched(channels, outSamples);
+            stretchLatencyCompensated(impl_->stretcher, dest, pitched, channels, destSampleRate, pitchSemitones);
+            dest = std::move(pitched);
         }
         return;
     }
 
-    // Complex mode: Signalsmith Stretch (time-stretch + independent pitch shift)
-    impl_->stretcher.presetDefault(channels, static_cast<float>(destSampleRate));
-    impl_->stretcher.setTransposeSemitones(static_cast<float>(pitchSemitones));
-
-    std::vector<const float*> inPtrs(static_cast<size_t>(channels));
-    std::vector<float*> outPtrs(static_cast<size_t>(channels));
-    for (int ch = 0; ch < channels; ++ch) {
-        inPtrs[static_cast<size_t>(ch)] = source.getReadPointer(ch);
-        outPtrs[static_cast<size_t>(ch)] = dest.getWritePointer(ch);
-    }
-    impl_->stretcher.process(inPtrs.data(), inSamples, outPtrs.data(), outSamples);
+    // Complex mode: Signalsmith Stretch (latency-compensated time-stretch + independent pitch shift)
+    stretchLatencyCompensated(impl_->stretcher, workSrc, dest, channels, destSampleRate, pitchSemitones);
 }
 
 } // namespace angeldaw

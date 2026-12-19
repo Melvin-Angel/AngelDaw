@@ -278,14 +278,15 @@ public:
     }
 
     void itemDoubleClicked(const juce::MouseEvent&) override {
-        if (onLoad_) onLoad_(rack_.name, false);
+        // Default to append so dragging/double-clicking a rack chains it as a container without wiping the track instrument
+        if (onLoad_) onLoad_(rack_.name, true);
     }
 
     void itemClicked(const juce::MouseEvent& e) override {
         if (e.mods.isPopupMenu()) {
             juce::PopupMenu menu;
-            menu.addItem(1, "Load on Selected Track (Replace)");
-            menu.addItem(2, "Append to Track FX Chain");
+            menu.addItem(1, "Replace FX (Keep Instrument)");
+            menu.addItem(2, "Append Rack Container to Chain");
             menu.addSeparator();
             menu.addItem(4, "Rename Rack...");
             menu.addItem(3, "Delete Rack");
@@ -366,7 +367,10 @@ public:
                     continue;
                 }
             }
-            byCat[r.category.empty() ? "User" : r.category].push_back(r);
+            const std::string cat = r.hasInstrument()
+                ? "Instruments"
+                : (r.category.empty() ? "User" : r.category);
+            byCat[cat].push_back(r);
         }
         for (const auto& [cat, list] : byCat) {
             auto* cItem = new RackCategoryItem(cat);

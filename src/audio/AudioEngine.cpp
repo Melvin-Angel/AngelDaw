@@ -394,6 +394,15 @@ std::vector<std::string> AudioEngine::getAvailableMidiInputOptions() const {
 void AudioEngine::auditionSampleFile(const std::filesystem::path& filePath, bool autoPlay) {
     double sr = 44100.0;
     auto buf = audioCache_.getRawBuffer(filePath.string(), sr);
+    const double targetSr = (currentSampleRate_ > 8000.0) ? currentSampleRate_ : sr;
+    if (buf && buf->getNumSamples() > 0 && std::abs(sr - targetSr) >= 1.0) {
+        auto resampled = std::make_shared<juce::AudioBuffer<float>>(buf->getNumChannels(), 1);
+        WarpEngine resampler;
+        resampler.prepare(targetSr, buf->getNumChannels(), 1024);
+        resampler.processOffline(*buf, *resampled, sr, targetSr, 120.0, 120.0, 0, WarpMode::Complex);
+        buf = std::move(resampled);
+        sr = targetSr;
+    }
     std::lock_guard<std::mutex> lock(auditionMutex_);
     auditionBuffer_ = std::move(buf);
     auditionFileName_ = filePath.filename().string();

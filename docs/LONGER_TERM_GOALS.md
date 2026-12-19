@@ -1,8 +1,8 @@
-# AngelDaw — Longer-Term Goals & Roadmap (`v1.0.0 Candidate 3`)
+# AngelDaw — Longer-Term Goals & Roadmap (`v1.0.0`)
 
-This document captures larger, multi-session architectural features and hardening items beyond `v1.0.0 Candidate 3`.
+This document captures larger, multi-session architectural features and hardening items beyond `v1.0.0`.
 
-> **Completed in `v1.0.0 Candidate 3`:** 20-Device AngelDaw Native Suite (`AngelSynth` 96 presets, `AngelBass` 48 presets, `AngelDrums` 64 presets, `QuickSampler`, `MultiSampler`, 15 Native FX including new `Noise Gate`, `Multi-Comp` ARC/Electro/Gate/Ceiling, `AngelTune` & `Multi Reverb` Convolution Mode), Per-Track MIDI Scale Mapping & 4×4 `PadChordsPanel`, Drag-and-Drop Track Reordering & Nested Group Tracks, Live-Monitoring Engine Hardening, Melodyne-style Clip Editor `Tuning` Tab, Standalone `Audio Cleanup`, Hardware MIDI Learn (`Ctrl+Shift+M`), Curved Automation Handles (`Standard` / `SCurve` / `Step`), Full CLAP C ABI Hosting, Mastering Export (`Range` / `Tail` / `Dither`), Bundled VST3 Removal, and Ubuntu/Linux Cross-Platform Hardening (`17/17` CTest PASS).
+> **Completed in Latest Gap-Closure Pass:** **36-Device AngelDaw Native Suite** (`AngelSynth` 138 presets + MSEG/ModMatrix/Arp + custom `.wav` wavetable slot + Osc 2–4 unison, `AngelBass` 54 presets + split-band drive + clipper ceiling + phase-lock toggle + MSEG, `AngelDrums` **12 models / 72 presets** + 8 kits, `QuickSampler` BPM Beat vs Region slicing + 64-marker transient cap + per-slice overrides + Warp + LFO2 + built-in FX, `MultiSampler` 32-event SPSC preview queue + bipolar `vel_to_filter` + per-zone loop/crossfade/choke + expanded SFZ + 6 starter presets, **31 Native FX** incl. 6 new `LinearPhaseEq`, `SoftClipper`, `ResonanceSuppressor`, `PitchHarmonizer`, `Vocoder`, `SignalScope`, **36/36 custom visual UIs** incl. `ExtendedFxUis` for all 10 extended FX + 6 new FX, **4 live MIDI FX engines** in `MidiFxDevices.h`), `MacroKnobModel` modulator + Parallel/Multiband/Instrument Rack + Macro Snapshot serialization, dual-layer `DrumRackProcessor` + Euclidean generator + `GroovePool` extraction, and **`18/18` CTest PASS**.
 
 ---
 

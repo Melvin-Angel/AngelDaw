@@ -67,4 +67,48 @@ float GroovePool::getGrooveVelocityScale(double beat, const std::string& grooveI
     return (stepIdx % 2 == 0) ? tmpl->accentOdd : tmpl->accentEven;
 }
 
+GrooveTemplate GroovePool::extractGrooveFromTransients(const std::string& name,
+                                                       const std::vector<double>& transientBeats,
+                                                       const std::vector<float>& transientAccents,
+                                                       double gridStepBeats) {
+    GrooveTemplate out;
+    out.id = "extracted_" + name;
+    out.name = name.empty() ? "Extracted Groove" : name;
+    out.gridStepBeats = (gridStepBeats > 0.01) ? gridStepBeats : 0.25;
+
+    if (transientBeats.empty()) return out;
+
+    double offbeatDelaySum = 0.0;
+    int offbeatCount = 0;
+    double oddVelSum = 0.0, evenVelSum = 0.0;
+    int oddCount = 0, evenCount = 0;
+
+    for (size_t i = 0; i < transientBeats.size(); ++i) {
+        const double b = transientBeats[i];
+        const double nearestStep = std::round(b / out.gridStepBeats);
+        const int stepIdx = static_cast<int>(nearestStep);
+        const double delta = b - nearestStep * out.gridStepBeats;
+        const float vel = (i < transientAccents.size()) ? std::clamp(transientAccents[i], 0.1f, 1.5f) : 1.0f;
+
+        if (stepIdx % 2 == 1) {
+            offbeatDelaySum += delta;
+            ++offbeatCount;
+            evenVelSum += vel;
+            ++evenCount;
+        } else {
+            oddVelSum += vel;
+            ++oddCount;
+        }
+    }
+
+    if (offbeatCount > 0) {
+        const double meanDelay = offbeatDelaySum / static_cast<double>(offbeatCount);
+        const double maxOffset = out.gridStepBeats * 0.3333333;
+        out.defaultSwingPercent = static_cast<float>(std::clamp((meanDelay / maxOffset) * 100.0, 0.0, 100.0));
+    }
+    if (oddCount > 0) out.accentOdd = static_cast<float>(std::clamp(oddVelSum / oddCount, 0.4, 1.4));
+    if (evenCount > 0) out.accentEven = static_cast<float>(std::clamp(evenVelSum / evenCount, 0.4, 1.4));
+    return out;
+}
+
 } // namespace angeldaw

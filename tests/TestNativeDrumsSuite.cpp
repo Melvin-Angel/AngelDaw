@@ -259,16 +259,16 @@ DrumFingerprint analyzeDrumHit(const std::vector<float>& L,
 }
 
 void testDrumAcousticDiversityAndPitchAlignment() {
-    std::cout << "[4/4] Testing Drum Acoustic Diversity (64 Presets, 8 Models) & Kit Pitch Alignment...\n";
+    std::cout << "[4/4] Testing Drum Acoustic Diversity (72 Presets, 12 Models) & Kit Pitch Alignment...\n";
     const double sr = 48000.0;
     const int bs = 256;
 
     AngelDrumsDevice drums;
     drums.prepareToPlay(sr, bs);
     const auto presets = drums.getFactoryPresets();
-    REQUIRE(presets.size() == 64);
+    REQUIRE(presets.size() == 72);
 
-    std::vector<DrumFingerprint> fps(64);
+    std::vector<DrumFingerprint> fps(presets.size());
     juce::AudioBuffer<float> buf(2, bs);
     const int totalBlocks = 190; // ~1.01 s
 

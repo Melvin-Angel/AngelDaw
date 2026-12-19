@@ -790,6 +790,9 @@ void TrackHeaderComponent::mouseDown(const juce::MouseEvent& e) {
 }
 
 void TrackHeaderComponent::mouseDrag(const juce::MouseEvent& e) {
+    if (e.originalComponent != this || e.mods.isPopupMenu()) {
+        return;
+    }
     if (resizingHeight_ && onTrackHeightChanged) {
         const int newH = std::clamp(resizeStartHeight_ + (e.getScreenY() - resizeStartScreenY_), 36, 140);
         onTrackHeightChanged(track_.id, newH, e.mods.isAltDown(), false);
@@ -805,6 +808,9 @@ void TrackHeaderComponent::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void TrackHeaderComponent::mouseUp(const juce::MouseEvent& e) {
+    if (e.originalComponent != this) {
+        return;
+    }
     if (resizingHeight_ && onTrackHeightChanged) {
         const int newH = std::clamp(resizeStartHeight_ + (e.getScreenY() - resizeStartScreenY_), 36, 140);
         onTrackHeightChanged(track_.id, newH, e.mods.isAltDown(), true);

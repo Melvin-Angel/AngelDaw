@@ -24,6 +24,8 @@ void SamplerVoiceCore::reset() noexcept {
     }
     lfoPhase_ = 0.0;
     lfoShValue_ = 0.0f;
+    lfo2Phase_ = 0.0;
+    lfo2ShValue_ = 0.0f;
 }
 
 float SamplerVoiceCore::AdsrState::nextSample(double sr, float aMs, float dMs, float sus, float rMs) noexcept {
@@ -203,6 +205,9 @@ void SamplerVoiceCore::noteOn(const SampleAsset* asset,
     v.loopXfade = std::clamp(params.loopCrossfadeSamples, 0, std::max(0, (v.loopEnd - v.loopStart) / 3));
 
     v.readPos = v.reverse ? static_cast<double>(v.endBound - 1) : static_cast<double>(v.startBound);
+    v.grainPhase = 0.0;
+    v.grainBasePos0 = v.readPos;
+    v.grainBasePos1 = v.readPos;
     v.pingPongBack = false;
 
     v.ampEnv.trigger();
@@ -271,30 +276,34 @@ void SamplerVoiceCore::renderBlock(juce::AudioBuffer<float>& outBuffer,
         : std::clamp(static_cast<double>(params.lfoRateHz), 0.05, 40.0);
     const double lfoInc = lfoHz / sr;
 
+    const double lfo2Hz = params.lfo2Sync
+        ? ((bpm / 60.0) / std::max(0.0625, static_cast<double>(params.lfo2Beats)))
+        : std::clamp(static_cast<double>(params.lfo2RateHz), 0.05, 40.0);
+    const double lfo2Inc = lfo2Hz / sr;
+
+    auto evalLfo = [](SamplerVoiceParams::LfoShape shape, double phase, float shVal) noexcept -> float {
+        switch (shape) {
+            case SamplerVoiceParams::LfoShape::Sine:
+                return std::sin(static_cast<float>(phase) * kTwoPi);
+            case SamplerVoiceParams::LfoShape::Tri:
+                return 1.0f - 4.0f * std::abs(static_cast<float>(phase) - 0.5f);
+            case SamplerVoiceParams::LfoShape::Saw:
+                return 2.0f * static_cast<float>(phase) - 1.0f;
+            case SamplerVoiceParams::LfoShape::Square:
+                return (phase < 0.5) ? 1.0f : -1.0f;
+            case SamplerVoiceParams::LfoShape::SampleHold:
+                return shVal;
+        }
+        return 0.0f;
+    };
+
     const float panAngle = (std::clamp(params.pan, -1.0f, 1.0f) + 1.0f) * 0.25f * kPi;
     const float panGainL = std::cos(panAngle);
     const float panGainR = std::sin(panAngle);
 
     for (int s = 0; s < numSamples; ++s) {
-        // Compute global LFO sample
-        float lfoVal = 0.0f;
-        switch (params.lfoShape) {
-            case SamplerVoiceParams::LfoShape::Sine:
-                lfoVal = std::sin(static_cast<float>(lfoPhase_) * kTwoPi);
-                break;
-            case SamplerVoiceParams::LfoShape::Tri:
-                lfoVal = 1.0f - 4.0f * std::abs(static_cast<float>(lfoPhase_) - 0.5f);
-                break;
-            case SamplerVoiceParams::LfoShape::Saw:
-                lfoVal = 2.0f * static_cast<float>(lfoPhase_) - 1.0f;
-                break;
-            case SamplerVoiceParams::LfoShape::Square:
-                lfoVal = (lfoPhase_ < 0.5) ? 1.0f : -1.0f;
-                break;
-            case SamplerVoiceParams::LfoShape::SampleHold:
-                lfoVal = lfoShValue_;
-                break;
-        }
+        // Compute global LFO 1 & LFO 2 samples
+        const float lfoVal = evalLfo(params.lfoShape, lfoPhase_, lfoShValue_);
         lfoPhase_ += lfoInc;
         if (lfoPhase_ >= 1.0) {
             lfoPhase_ -= 1.0;
@@ -304,7 +313,26 @@ void SamplerVoiceCore::renderBlock(juce::AudioBuffer<float>& outBuffer,
             lfoShValue_ = static_cast<float>(static_cast<int32_t>(rngState_)) * 4.6566128730773926e-10f;
         }
 
+        const float lfo2Val = evalLfo(params.lfo2Shape, lfo2Phase_, lfo2ShValue_);
+        lfo2Phase_ += lfo2Inc;
+        if (lfo2Phase_ >= 1.0) {
+            lfo2Phase_ -= 1.0;
+            rngState_ ^= rngState_ << 13;
+            rngState_ ^= rngState_ >> 17;
+            rngState_ ^= rngState_ << 5;
+            lfo2ShValue_ = static_cast<float>(static_cast<int32_t>(rngState_)) * 4.6566128730773926e-10f;
+        }
+
         const float lfoMod = lfoVal * params.lfoDepth;
+        const float lfo2Mod = lfo2Val * params.lfo2Depth;
+        const float lfoPitch = (params.lfoTarget == SamplerVoiceParams::LfoTarget::Pitch ? lfoMod : 0.0f)
+                             + (params.lfo2Target == SamplerVoiceParams::LfoTarget::Pitch ? lfo2Mod : 0.0f);
+        const float lfoFilter = (params.lfoTarget == SamplerVoiceParams::LfoTarget::Filter ? lfoMod : 0.0f)
+                              + (params.lfo2Target == SamplerVoiceParams::LfoTarget::Filter ? lfo2Mod : 0.0f);
+        const float lfoVol = (params.lfoTarget == SamplerVoiceParams::LfoTarget::Volume ? lfoMod : 0.0f)
+                           + (params.lfo2Target == SamplerVoiceParams::LfoTarget::Volume ? lfo2Mod : 0.0f);
+        const float lfoPan = (params.lfoTarget == SamplerVoiceParams::LfoTarget::Pan ? lfoMod : 0.0f)
+                           + (params.lfo2Target == SamplerVoiceParams::LfoTarget::Pan ? lfo2Mod : 0.0f);
         float mixL = 0.0f;
         float mixR = 0.0f;
 
@@ -328,18 +356,47 @@ void SamplerVoiceCore::renderBlock(juce::AudioBuffer<float>& outBuffer,
                              + static_cast<double>(params.detuneCents * 0.01f)
                              + static_cast<double>(params.pitchBendSemitones)
                              + static_cast<double>(params.pitchEnvAmtSt * v.pitchEnvLevel);
-            if (params.lfoTarget == SamplerVoiceParams::LfoTarget::Pitch) {
-                semitones += static_cast<double>(lfoMod * 12.0f);
-            }
+            semitones += static_cast<double>(lfoPitch * 12.0f);
             semitones = std::clamp(semitones, -48.0, 48.0);
-            const double rateRatio = (v.asset->sampleRate / sr) * std::pow(2.0, semitones / 12.0);
+            const double srRatio = v.asset->sampleRate / sr;
+            const double pitchRatio = std::pow(2.0, semitones / 12.0);
+            const bool warping = (params.warpMode != SamplerVoiceParams::WarpMode::Repitch);
+            const double tempoRatio = warping ? std::clamp(bpm / std::max(20.0, static_cast<double>(params.sourceBpm)), 0.25, 4.0) : 1.0;
+            const double rateRatio = warping ? (srRatio * tempoRatio) : (srRatio * pitchRatio);
 
             const int assetLen = v.asset->getNumSamples();
             const float* srcL = v.asset->buffer.getReadPointer(0);
             const float* srcR = v.asset->buffer.getNumChannels() > 1 ? v.asset->buffer.getReadPointer(1) : srcL;
 
-            float sampL = readHermite(srcL, assetLen, v.readPos);
-            float sampR = readHermite(srcR, assetLen, v.readPos);
+            float sampL = 0.0f;
+            float sampR = 0.0f;
+            if (!warping) {
+                sampL = readHermite(srcL, assetLen, v.readPos);
+                sampR = readHermite(srcR, assetLen, v.readPos);
+            } else {
+                // Zero-allocation dual-grain Hann-windowed pitch-independent warp engine
+                const double grainSamples = (params.warpMode == SamplerVoiceParams::WarpMode::Beats)
+                    ? std::max(256.0, sr * 0.045)
+                    : std::max(512.0, sr * 0.080);
+                const double grainInc = 1.0 / grainSamples;
+                const double p0 = v.grainPhase;
+                const double p1 = (p0 + 0.5 >= 1.0) ? (p0 - 0.5) : (p0 + 0.5);
+                if (p0 < grainInc * 1.001) {
+                    v.grainBasePos0 = v.readPos;
+                }
+                if (p1 < grainInc * 1.001) {
+                    v.grainBasePos1 = v.readPos;
+                }
+                const float w0 = 0.5f - 0.5f * std::cos(static_cast<float>(p0) * kTwoPi);
+                const float w1 = 0.5f - 0.5f * std::cos(static_cast<float>(p1) * kTwoPi);
+                const double readShift = (v.reverse ? -1.0 : 1.0) * srRatio * pitchRatio;
+                const double pos0 = v.grainBasePos0 + p0 * grainSamples * readShift;
+                const double pos1 = v.grainBasePos1 + p1 * grainSamples * readShift;
+                sampL = w0 * readHermite(srcL, assetLen, pos0) + w1 * readHermite(srcL, assetLen, pos1);
+                sampR = w0 * readHermite(srcR, assetLen, pos0) + w1 * readHermite(srcR, assetLen, pos1);
+                v.grainPhase += grainInc;
+                if (v.grainPhase >= 1.0) v.grainPhase -= 1.0;
+            }
 
             // Equal-power loop crossfade near loop end
             if (v.loopMode == SamplerVoiceParams::LoopMode::Forward && v.loopXfade > 4 &&
@@ -387,9 +444,7 @@ void SamplerVoiceCore::renderBlock(juce::AudioBuffer<float>& outBuffer,
                 if (params.filterKeyTrack > 0.01f) {
                     cut *= std::pow(2.0f, params.filterKeyTrack * static_cast<float>(v.midiNote - 60) / 12.0f);
                 }
-                if (params.lfoTarget == SamplerVoiceParams::LfoTarget::Filter) {
-                    cut *= std::pow(2.0f, lfoMod * 3.0f);
-                }
+                cut *= std::pow(2.0f, lfoFilter * 3.0f);
                 cut = std::clamp(cut, 20.0f, static_cast<float>(sr * 0.45));
                 const float g = std::tan(kPi * cut / static_cast<float>(sr));
                 const float k = std::clamp(2.0f - 1.85f * params.filterRes, 0.1f, 2.0f);
@@ -405,14 +460,14 @@ void SamplerVoiceCore::renderBlock(juce::AudioBuffer<float>& outBuffer,
 
             const float velGain = 1.0f - params.velToVol + params.velToVol * v.velocity;
             float amp = env * velGain * params.gainLinear * v.chokeFadeGain;
-            if (params.lfoTarget == SamplerVoiceParams::LfoTarget::Volume) {
-                amp *= std::max(0.0f, 1.0f + lfoMod * 0.5f);
+            if (std::abs(lfoVol) > 1e-5f) {
+                amp *= std::max(0.0f, 1.0f + lfoVol * 0.5f);
             }
 
             float vPanL = panGainL;
             float vPanR = panGainR;
-            if (params.lfoTarget == SamplerVoiceParams::LfoTarget::Pan) {
-                const float p = std::clamp(params.pan + lfoMod, -1.0f, 1.0f);
+            if (std::abs(lfoPan) > 1e-5f) {
+                const float p = std::clamp(params.pan + lfoPan, -1.0f, 1.0f);
                 const float a = (p + 1.0f) * 0.25f * kPi;
                 vPanL = std::cos(a);
                 vPanR = std::sin(a);

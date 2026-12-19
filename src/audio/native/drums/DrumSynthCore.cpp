@@ -470,6 +470,78 @@ void DrumSynthCore::renderVoiceSample(Voice& v, float& outL, float& outR) noexce
             break;
         }
 
+        case DrumSynthModel::CrashCymbal: {
+            static constexpr float kCrashRatios[6] = { 1.0f, 1.44f, 1.71f, 2.34f, 2.91f, 3.63f };
+            float metal = 0.0f;
+            const float baseF = (290.0f + 160.0f * velTone) * pitchRatio;
+            for (int k = 0; k < 6; ++k) {
+                v.hatPhases[static_cast<size_t>(k)] += static_cast<double>(baseF * kCrashRatios[k]) / sampleRate_;
+                if (v.hatPhases[static_cast<size_t>(k)] >= 1.0) v.hatPhases[static_cast<size_t>(k)] -= 1.0;
+                metal += (v.hatPhases[static_cast<size_t>(k)] < 0.5) ? 0.16f : -0.16f;
+            }
+            const float hiss = nextWhite(v.rng) * (0.45f + 0.35f * velTone);
+            const float bp = svfBandpass(metal + hiss, 4800.0f + 4500.0f * velTone, 0.20f, sr, v.svfIc1, v.svfIc2);
+            const float shimmer = svfBandpass(metal * 0.6f + hiss * 0.8f, 9200.0f, 0.18f, sr, v.svf2Ic1, v.svf2Ic2);
+            const float longDecay = std::max(0.35f, decaySec * 1.4f);
+            v.ampEnv *= std::exp(-3.8f / (longDecay * sr));
+            out = (bp * 0.72f + shimmer * (0.45f + 0.35f * velPunch)) * v.ampEnv;
+            if (width01 > 0.01f) sideDiff = shimmer * 0.65f * v.ampEnv * width01;
+            break;
+        }
+
+        case DrumSynthModel::RideCymbal: {
+            static constexpr float kRideRatios[6] = { 1.0f, 1.38f, 1.93f, 2.71f, 3.19f, 4.12f };
+            float ping = 0.0f;
+            const float baseF = (440.0f + 220.0f * velTone) * pitchRatio;
+            for (int k = 0; k < 6; ++k) {
+                v.hatPhases[static_cast<size_t>(k)] += static_cast<double>(baseF * kRideRatios[k]) / sampleRate_;
+                if (v.hatPhases[static_cast<size_t>(k)] >= 1.0) v.hatPhases[static_cast<size_t>(k)] -= 1.0;
+                ping += (v.hatPhases[static_cast<size_t>(k)] < 0.5) ? 0.16f : -0.16f;
+            }
+            const float bellEnv = std::exp(-static_cast<float>(v.ageSec) / (0.045f + 0.06f * velPunch));
+            const float bell = std::sin(static_cast<float>(kTwoPi * v.phase0)) * bellEnv;
+            v.phase0 += static_cast<double>(baseF * 2.1f) / sampleRate_;
+            if (v.phase0 >= 1.0) v.phase0 -= 1.0;
+            const float body = svfBandpass(ping + nextWhite(v.rng) * 0.25f, 5200.0f + 3600.0f * velTone, 0.35f, sr, v.svfIc1, v.svfIc2);
+            v.ampEnv *= std::exp(-3.6f / (std::max(0.25f, decaySec * 1.1f) * sr));
+            out = (body * 0.65f + bell * (0.35f + 0.45f * velPunch)) * v.ampEnv;
+            if (width01 > 0.01f) sideDiff = bell * 0.45f * v.ampEnv * width01;
+            break;
+        }
+
+        case DrumSynthModel::Cowbell: {
+            // Classic 808 dual-square detuned metallic cowbell (540 Hz & 800 Hz ratio)
+            const float f0 = 540.0f * pitchRatio;
+            const float f1 = 800.0f * pitchRatio;
+            v.phase0 += static_cast<double>(f0) / sampleRate_;
+            if (v.phase0 >= 1.0) v.phase0 -= 1.0;
+            v.phase1 += static_cast<double>(f1) / sampleRate_;
+            if (v.phase1 >= 1.0) v.phase1 -= 1.0;
+            const float sq = ((v.phase0 < 0.5) ? 0.5f : -0.5f) + ((v.phase1 < 0.5) ? 0.5f : -0.5f);
+            const float bp = svfBandpass(sq, 680.0f + 900.0f * velTone, 0.55f + 0.25f * velPunch, sr, v.svfIc1, v.svfIc2);
+            v.ampEnv *= std::exp(-4.5f / (std::min(decaySec, 0.65f) * sr));
+            out = bp * v.ampEnv * 1.1f;
+            if (width01 > 0.01f) sideDiff = sq * 0.15f * v.ampEnv * width01;
+            break;
+        }
+
+        case DrumSynthModel::WoodblockClave: {
+            const float f0 = (character == 1 ? 2480.0f : 1920.0f) * pitchRatio;
+            const float f1 = f0 * 1.49f;
+            v.pitchEnv *= std::exp(-dt / 0.008f);
+            v.phase0 += static_cast<double>(f0 * (1.0f + 0.18f * v.pitchEnv * velPunch)) / sampleRate_;
+            if (v.phase0 >= 1.0) v.phase0 -= 1.0;
+            v.phase1 += static_cast<double>(f1) / sampleRate_;
+            if (v.phase1 >= 1.0) v.phase1 -= 1.0;
+            const float tone = std::sin(static_cast<float>(kTwoPi * v.phase0)) * 0.72f
+                             + std::sin(static_cast<float>(kTwoPi * v.phase1)) * 0.28f;
+            const float click = (v.ageSec < 0.003) ? (nextWhite(v.rng) * 0.45f * velPunch) : 0.0f;
+            v.ampEnv *= std::exp(-5.0f / (std::min(decaySec, 0.25f) * sr));
+            out = (tone + click) * v.ampEnv;
+            if (width01 > 0.01f) sideDiff = tone * 0.30f * v.ampEnv * width01;
+            break;
+        }
+
         default:
             v.active = false;
             outL = outR = 0.0f;

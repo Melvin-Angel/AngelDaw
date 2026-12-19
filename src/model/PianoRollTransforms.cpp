@@ -412,4 +412,36 @@ int PianoRollTransforms::stepPitchScaleAware(int pitch, int steps, const KeySign
     return p;
 }
 
+void PianoRollTransforms::generateTrapRoll(std::vector<MidiNote>& notes,
+                                           const std::unordered_set<std::string>& selectedIds,
+                                           int subdivisions,
+                                           float startVelScale,
+                                           float endVelScale,
+                                           int pitchStepPerHit) {
+    const int count = std::clamp(subdivisions, 2, 16);
+    std::vector<MidiNote> out;
+    out.reserve(notes.size() + 32);
+
+    for (const auto& n : notes) {
+        const bool isTarget = selectedIds.empty() || (selectedIds.count(n.id) > 0);
+        if (!isTarget || n.lengthBeats < 0.03125) {
+            out.push_back(n);
+            continue;
+        }
+        const double step = n.lengthBeats / static_cast<double>(count);
+        for (int k = 0; k < count; ++k) {
+            MidiNote sub = n;
+            sub.id = n.id + "_r" + std::to_string(k);
+            sub.startBeat = n.startBeat + static_cast<double>(k) * step;
+            sub.lengthBeats = std::max(0.015625, step * 0.92);
+            const float t = (count > 1) ? (static_cast<float>(k) / static_cast<float>(count - 1)) : 1.0f;
+            const float vScale = startVelScale + t * (endVelScale - startVelScale);
+            sub.velocity = std::clamp(n.velocity * vScale, 0.05f, 1.0f);
+            sub.pitch = std::clamp(n.pitch + k * pitchStepPerHit, 0, 127);
+            out.push_back(std::move(sub));
+        }
+    }
+    notes = std::move(out);
+}
+
 } // namespace angeldaw

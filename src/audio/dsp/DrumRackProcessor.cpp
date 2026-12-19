@@ -89,6 +89,9 @@ void DrumRackProcessor::prepare(const DrumRackModel& model,
         row->sampleAttackMs.store(slot.sampleAttackMs, std::memory_order_relaxed);
         row->sampleDecayMs.store(slot.sampleDecayMs, std::memory_order_relaxed);
         row->sampleReverse.store(slot.sampleReverse, std::memory_order_relaxed);
+        row->layerBothSources.store(slot.layerBothSources, std::memory_order_relaxed);
+        row->sendAGainLinear.store(slot.sendAGainDb <= -99.0f ? 0.0f : std::pow(10.0f, slot.sendAGainDb / 20.0f), std::memory_order_relaxed);
+        row->sendBGainLinear.store(slot.sendBGainDb <= -99.0f ? 0.0f : std::pow(10.0f, slot.sendBGainDb / 20.0f), std::memory_order_relaxed);
 
         row->mute.store(slot.mute, std::memory_order_relaxed);
         row->solo.store(slot.solo, std::memory_order_relaxed);
@@ -193,6 +196,9 @@ void DrumRackProcessor::syncParameters(const DrumRackModel& model) noexcept {
         row.sampleAttackMs.store(slot.sampleAttackMs, std::memory_order_relaxed);
         row.sampleDecayMs.store(slot.sampleDecayMs, std::memory_order_relaxed);
         row.sampleReverse.store(slot.sampleReverse, std::memory_order_relaxed);
+        row.layerBothSources.store(slot.layerBothSources, std::memory_order_relaxed);
+        row.sendAGainLinear.store(slot.sendAGainDb <= -99.0f ? 0.0f : std::pow(10.0f, slot.sendAGainDb / 20.0f), std::memory_order_relaxed);
+        row.sendBGainLinear.store(slot.sendBGainDb <= -99.0f ? 0.0f : std::pow(10.0f, slot.sendBGainDb / 20.0f), std::memory_order_relaxed);
 
         for (size_t f = 0; f < slot.fxSlots.size() && f < row.rowFx.size(); ++f) {
             if (row.rowFx[f]) {
@@ -224,8 +230,12 @@ void DrumRackProcessor::triggerRowVoice(RowRuntime& row, float velocity, float f
     const float totalSemi = row.pitchSemitones.load(std::memory_order_relaxed) + finePitchSemitones;
     const float clampedVel = std::clamp(velocity, 0.05f, 1.0f);
     const auto srcType = static_cast<PadSourceType>(row.sourceType.load(std::memory_order_relaxed));
+    const bool layerBoth = row.layerBothSources.load(std::memory_order_relaxed);
+    const bool triggerSample = (srcType == PadSourceType::Sample || layerBoth)
+        && row.sampleAsset && row.sampleAsset->isValid() && !row.instrument;
+    const bool triggerSynth = (srcType == PadSourceType::DrumSynth || layerBoth) && !row.instrument;
 
-    if (srcType == PadSourceType::Sample && row.sampleAsset && row.sampleAsset->isValid() && !row.instrument) {
+    if (triggerSample) {
         auto params = makeDrumRowSamplerParams(row.midiNote);
         const int64_t totalLen = row.sampleAsset->getNumSamples();
         const float sNorm = std::clamp(row.sampleStartNorm.load(std::memory_order_relaxed), 0.0f, 0.98f);
@@ -236,10 +246,10 @@ void DrumRackProcessor::triggerRowVoice(RowRuntime& row, float velocity, float f
         params.fadeInSamples = static_cast<int>(std::max(0.0f, row.sampleAttackMs.load(std::memory_order_relaxed) * 0.001f * static_cast<float>(sampleRate_)));
         params.fadeOutSamples = static_cast<int>(std::max(16.0f, row.sampleDecayMs.load(std::memory_order_relaxed) * 0.001f * 0.15f * static_cast<float>(sampleRate_)));
         row.voiceCore.noteOn(row.sampleAsset.get(), row.midiNote, clampedVel, params, row.chokeGroup, false, totalSemi);
-        return;
+        if (!triggerSynth) return;
     }
 
-    if (!row.instrument) {
+    if (triggerSynth) {
         DrumSynthParams dsp;
         dsp.model = static_cast<DrumSynthModel>(std::clamp(row.synthModel.load(std::memory_order_relaxed), 0, static_cast<int>(DrumSynthModel::Count) - 1));
         dsp.tuneSemis = row.synthTune.load(std::memory_order_relaxed);

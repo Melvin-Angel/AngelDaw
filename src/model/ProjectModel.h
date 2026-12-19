@@ -19,6 +19,9 @@ public:
 };
 
 struct ClipEditPatch {
+    bool setWarped = false;
+    bool warped = true;
+
     bool setWarpMode = false;
     WarpMode warpMode = WarpMode::Complex;
 
@@ -116,6 +119,9 @@ public:
     // Clip lookup helpers
     AudioClip* findAudioClipById(const std::string& clipId, TrackModel** outTrack = nullptr);
     MidiClip* findMidiClipById(const std::string& clipId, TrackModel** outTrack = nullptr);
+
+    // Resolves same-track overlapping clips (Ableton/Logic style: trims/splits/replaces underlying clips)
+    void resolveTrackClipOverlaps(TrackModel& track, const std::string& priorityClipId);
 
     // Track & Group operations
     TrackModel& addTrack(TrackType type, const std::string& name, const std::string& colorHex = "#5A7D7C");

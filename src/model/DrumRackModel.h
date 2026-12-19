@@ -4,6 +4,7 @@
 #include "DeviceModel.h"
 #include "../audio/native/drums/DrumSynthCore.h"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,14 @@ struct DrumSlotModel {
     float pitchSemitones = 0.0f;
     int chokeGroup = 0; // 0 = None, 1..8 = choke group
     int rollSubdivision = 16; // 0=None, 16=1/16, 32=1/32, 64=1/64, 12=Triplets
+
+    // Phase 4: Dual-layering, per-pad RR layers, FX sends & polymeter step length
+    bool layerBothSources = false;
+    float sendAGainDb = -100.0f;
+    float sendBGainDb = -100.0f;
+    int rowStepLength = 16; // 1..64 independent polymeter row length
+    int rrMode = 0;         // 0=Off, 1=Sequential, 2=Random
+    std::vector<std::string> rrSamplePaths; // Up to 4 velocity/RR layers
 
     std::vector<PluginSlotModel> fxSlots;
 };
@@ -89,6 +98,26 @@ namespace DrumPatternOps {
 
     void clearDrumRow(MidiClip& clip, int midiNote);
     void duplicateDrumRowPattern(MidiClip& clip, int srcMidiNote, int dstMidiNote);
+
+    // Phase 4: Euclidean rhythm generator (Bjorklund-style evenly distributed pulses)
+    inline void generateEuclideanRow(MidiClip& clip,
+                                     int midiNote,
+                                     int hits,
+                                     int steps,
+                                     int rotation,
+                                     double stepBeats,
+                                     float velocity) {
+        if (steps <= 0 || stepBeats <= 0.0) return;
+        const int clampedHits = std::clamp(hits, 0, steps);
+        removeDrumStepsInRange(clip, midiNote, 0.0, static_cast<double>(steps) * stepBeats);
+        if (clampedHits <= 0) return;
+        for (int i = 0; i < steps; ++i) {
+            const int shifted = (i - rotation + steps * 64) % steps;
+            if (((shifted * clampedHits) % steps) < clampedHits) {
+                setDrumStep(clip, midiNote, static_cast<double>(i) * stepBeats, stepBeats * 0.9, velocity);
+            }
+        }
+    }
 } // namespace DrumPatternOps
 
 } // namespace angeldaw

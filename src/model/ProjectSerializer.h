@@ -22,6 +22,10 @@ public:
     // creating `./samples/` and `./recordings/` directories and normalizing relative paths.
     static bool saveProject(const ProjectModel& project, const std::filesystem::path& projectFolder);
 
+    // Collect All & Save: copies all external audio clips & drum rack pad samples into
+    // `projectFolder/samples/`, rewrites paths to portable relative paths, and saves the bundle.
+    static bool collectAllAndSave(ProjectModel& project, const std::filesystem::path& projectFolder);
+
     // Loads `projectFolder/project.angeldaw.json` into `outProject`.
     static bool loadProject(const std::filesystem::path& projectFolder, ProjectModel& outProject);
 

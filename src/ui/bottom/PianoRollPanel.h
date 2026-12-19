@@ -169,7 +169,7 @@ private:
     int lastPaintPitch_ = -1;
     int lastScrubPitch_ = -1;
 
-    static constexpr int kToolbarHeight = 78;
+    static constexpr int kToolbarHeight = 52;
     static constexpr int kQuickPanelWidth = 132;
     static constexpr int kKeyboardWidth = 62;
     static constexpr int kControlLaneHeight = 56;

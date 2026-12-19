@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <thread>
 #include <unordered_map>
 
 namespace angeldaw {
@@ -259,6 +260,11 @@ std::vector<CompletedAudioTake> RecorderEngine::stopAllAudioRecording() {
     audioRecording_.store(false, std::memory_order_release);
     rtCaptureCount_.store(0, std::memory_order_release);
 
+    // Wait for any in-flight audio callback to finish reading rtCaptures_ before destroying TrackCapture objects
+    while (rtActiveCallbacks_.load(std::memory_order_acquire) > 0) {
+        std::this_thread::yield();
+    }
+
     std::vector<std::unique_ptr<TrackCapture>> localCaptures;
     {
         std::lock_guard<std::mutex> lock(capturesMutex_);
@@ -324,6 +330,17 @@ std::filesystem::path RecorderEngine::stopAudioRecording() {
 
 void RecorderEngine::pushAudioSamples(const float* const* inputChannelData, int numChannels, int numSamples) noexcept {
     if (!audioRecording_.load(std::memory_order_acquire) || numSamples <= 0 || !inputChannelData) return;
+    struct ActiveGuard {
+        std::atomic<int>& counter;
+        explicit ActiveGuard(std::atomic<int>& c) noexcept : counter(c) {
+            counter.fetch_add(1, std::memory_order_acq_rel);
+        }
+        ~ActiveGuard() noexcept {
+            counter.fetch_sub(1, std::memory_order_release);
+        }
+    } guard(rtActiveCallbacks_);
+
+    if (!audioRecording_.load(std::memory_order_acquire)) return;
     const int count = std::min(rtCaptureCount_.load(std::memory_order_acquire), kMaxSimultaneousTracks);
     for (int i = 0; i < count; ++i) {
         if (auto* cap = rtCaptures_[static_cast<size_t>(i)]) {

@@ -59,7 +59,7 @@ private:
 
     void updateDetectedBpmLabel(const AudioClip* c);
     void updateSegmentControls();
-    void applyBpmOverride(double newBpm);
+    void applyBpmOverride(double newBpm, bool recordUndo = true);
     void redetectBpm();
     void redetectKey();
     void applySegmentPatch(const AudioClip& clip, const std::string& actionName);
@@ -135,6 +135,7 @@ private:
     juce::Slider bpmSlider_;
     juce::TextButton halfBpmBtn_{"/2"};
     juce::TextButton doubleBpmBtn_{"2x"};
+    juce::TextButton warpToggleBtn_{"Warp"};
     juce::ComboBox warpModeCombo_;
     juce::ComboBox clipKeyCombo_;
     juce::TextButton detectKeyBtn_{"Detect Key"};

@@ -230,6 +230,40 @@ juce::AudioProcessorValueTreeState::ParameterLayout AngelSynthDevice::createPara
     layout.add(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{"fx_lofi", 1}, "Lo-Fi", pctRange, 0.0f));
 
+    // Phase 3: Built-in Arpeggiator & MSEG
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{"arp_mode", 1}, "Arp Mode",
+        juce::StringArray{"Off", "Up", "Down", "Up/Down", "Random", "Chord"}, 0));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{"arp_rate", 1}, "Arp Rate",
+        juce::StringArray{"1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"}, 3));
+    layout.add(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID{"arp_octaves", 1}, "Arp Octaves", 1, 4, 1));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"arp_gate", 1}, "Arp Gate",
+        juce::NormalisableRange<float>(10.0f, 95.0f, 1.0f), 65.0f));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"mseg_depth", 1}, "MSEG Depth", pctRange, 0.0f));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"mseg_rate", 1}, "MSEG Rate",
+        juce::NormalisableRange<float>(0.1f, 16.0f, 0.05f, 0.45f), 2.0f));
+    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"mseg_sync", 1}, "MSEG Sync", true));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{"mseg_mode", 1}, "MSEG Mode",
+        juce::StringArray{"One-Shot", "Loop", "Sustain"}, 1));
+
+    // Per-oscillator unison controls for Osc 2-4 (default 1 for 100% preset compatibility)
+    layout.add(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID{"osc2_unison", 1}, "Osc 2 Unison", 1, 5, 1));
+    layout.add(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID{"osc3_unison", 1}, "Osc 3 Unison", 1, 5, 1));
+    layout.add(std::make_unique<juce::AudioParameterInt>(
+        juce::ParameterID{"osc4_unison", 1}, "Osc 4 Unison", 1, 5, 1));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"osc_wt_pos", 1}, "WT Position",
+        juce::NormalisableRange<float>(0.0f, 1.0f, 0.005f), 0.0f));
+
     return layout;
 }
 
@@ -270,6 +304,8 @@ void AngelSynthDevice::prepareNative(double sampleRate, int maxBlockSize) {
         v.lfo2.prepare(sampleRate);
     }
     masterFx_.prepare(sampleRate, maxBlockSize);
+    mseg_.prepare(sampleRate);
+    arp_.prepare(sampleRate);
     activeVoices_.store(0, std::memory_order_relaxed);
 }
 
@@ -289,7 +325,10 @@ void AngelSynthDevice::resetNative() {
         v.osc3EnvLevel = 0.0f;
     }
     masterFx_.reset();
+    mseg_.reset();
+    arp_.reset();
     pitchBendSemis_ = 0.0f;
+    monoHeldCount_ = 0;
     sustainPedal_ = false;
     activeVoices_.store(0, std::memory_order_relaxed);
 }
@@ -335,7 +374,26 @@ void AngelSynthDevice::handleNoteOn(int midiNote, float velocity, bool monoLegat
 
     if (monoLegato) {
         auto& v = voices_[0];
-        const bool wasActive = v.active && v.ampEnv.isActive();
+        // True legato ONLY when a previous key is still held down (NOT when retriggering during release!)
+        const bool wasHeld = (monoHeldCount_ > 0) && v.active && v.held && v.ampEnv.isActive();
+        const bool wasSounding = v.active && v.ampEnv.isActive();
+
+        // Maintain mono note stack (remove duplicate if present, push on top)
+        for (int k = 0; k < monoHeldCount_; ++k) {
+            if (monoHeldNotes_[static_cast<size_t>(k)] == midiNote) {
+                for (int j = k; j + 1 < monoHeldCount_; ++j) {
+                    monoHeldNotes_[static_cast<size_t>(j)] = monoHeldNotes_[static_cast<size_t>(j + 1)];
+                }
+                --monoHeldCount_;
+                break;
+            }
+        }
+        if (monoHeldCount_ < static_cast<int>(monoHeldNotes_.size())) {
+            monoHeldNotes_[static_cast<size_t>(monoHeldCount_++)] = midiNote;
+        } else {
+            monoHeldNotes_.back() = midiNote;
+        }
+
         for (int i = 1; i < kMaxVoices; ++i) {
             voices_[static_cast<size_t>(i)].active = false;
             voices_[static_cast<size_t>(i)].held = false;
@@ -345,8 +403,13 @@ void AngelSynthDevice::handleNoteOn(int midiNote, float velocity, bool monoLegat
         v.midiNote = midiNote;
         v.velocity = std::clamp(velocity, 0.05f, 1.0f);
         v.targetFreqHz = freq;
-        if (!wasActive || glideMs <= 0.5f) {
+
+        if (!wasSounding || glideMs <= 0.5f) {
             v.currentFreqHz = freq;
+        }
+
+        // Only reset oscillator/filter state from full silence (prevents clicks on fast retrigger)
+        if (!wasSounding) {
             v.osc.reset(0.0f);
             v.osc2Single.reset(0.0f);
             v.osc3.reset(0.0f);
@@ -356,12 +419,17 @@ void AngelSynthDevice::handleNoteOn(int midiNote, float velocity, bool monoLegat
             v.filterR.reset();
             v.combL.reset();
             v.combR.reset();
+        }
+
+        // Always retrigger envelopes unless this is true overlapping legato with glide
+        if (!wasHeld || glideMs <= 0.5f) {
             v.ampEnv.noteOn();
             v.fltEnv.noteOn();
             v.pitchEnvLevel = 1.0f;
             v.fmEnvLevel = 1.0f;
             v.osc3EnvLevel = 1.0f;
         }
+
         lastMonoFreqHz_ = freq;
         v.age = ++voiceAgeCounter_;
         return;
@@ -414,6 +482,27 @@ void AngelSynthDevice::handleNoteOn(int midiNote, float velocity, bool monoLegat
 }
 
 void AngelSynthDevice::handleNoteOff(int midiNote) noexcept {
+    // Update mono note stack so releasing a note while another is held glides smoothly back
+    for (int k = 0; k < monoHeldCount_; ++k) {
+        if (monoHeldNotes_[static_cast<size_t>(k)] == midiNote) {
+            for (int j = k; j + 1 < monoHeldCount_; ++j) {
+                monoHeldNotes_[static_cast<size_t>(j)] = monoHeldNotes_[static_cast<size_t>(j + 1)];
+            }
+            --monoHeldCount_;
+            break;
+        }
+    }
+
+    const bool mono = getParamValue("mono_legato", 0.0f) >= 0.5f;
+    if (mono && monoHeldCount_ > 0 && voices_[0].active) {
+        const int fallbackNote = monoHeldNotes_[static_cast<size_t>(monoHeldCount_ - 1)];
+        voices_[0].midiNote = fallbackNote;
+        voices_[0].targetFreqHz = midiToHz(static_cast<float>(fallbackNote));
+        voices_[0].held = true;
+        lastMonoFreqHz_ = voices_[0].targetFreqHz;
+        return;
+    }
+
     for (auto& v : voices_) {
         if (v.active && v.midiNote == midiNote) {
             v.held = false;
@@ -451,6 +540,242 @@ void AngelSynthDevice::mutatePreset(uint32_t seed) {
     nudgeParam("macro_warmth", 0.15f);
 }
 
+std::string AngelSynthDevice::inspirePreset(uint32_t seed) {
+    uint32_t rng = (seed != 0u) ? seed : (mutateCounter_++ * 2654435761u + 1013904223u);
+    auto next01 = [&rng]() -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<float>(rng & 0x00FFFFFFu) / 16777216.0f;
+    };
+    auto randRange = [&](float lo, float hi) -> float {
+        return lo + next01() * (hi - lo);
+    };
+    auto randInt = [&](int lo, int hi) -> int {
+        return lo + static_cast<int>(next01() * static_cast<float>(hi - lo + 1)) % (hi - lo + 1);
+    };
+    auto setRaw = [&](const juce::String& id, float val) {
+        if (auto* p = getApvts().getParameter(id)) {
+            p->setValueNotifyingHost(p->convertTo0to1(val));
+        }
+    };
+
+    const int archetype = randInt(0, 7);
+    std::string label = "Inspire: Custom";
+
+    // Pick complementary wavetables per archetype
+    int wA = randInt(0, SynthWavetableBank::kNumTables - 1);
+    int wB = randInt(0, SynthWavetableBank::kNumTables - 1);
+    if (wB == wA) wB = (wA + 5) % SynthWavetableBank::kNumTables;
+
+    // Reset macros to balanced center before shaping
+    setRaw("macro_brightness", randRange(0.35f, 0.72f));
+    setRaw("macro_shape", randRange(0.25f, 0.75f));
+    setRaw("macro_motion", randRange(0.15f, 0.65f));
+    setRaw("macro_texture", randRange(0.08f, 0.45f));
+    setRaw("macro_space", randRange(0.22f, 0.68f));
+    setRaw("macro_warmth", randRange(0.18f, 0.58f));
+    setRaw("mono_legato", 0.0f);
+    setRaw("glide_ms", 0.0f);
+    setRaw("osc_b_semi", 0.0f);
+    setRaw("osc_b_detune", randRange(-12.0f, 12.0f));
+    setRaw("osc1_warp_mode", static_cast<float>(randInt(0, 3)));
+    setRaw("osc1_warp_amt", randRange(0.0f, 0.45f));
+    setRaw("osc2_mode", 0.0f);
+    setRaw("osc2_level", randRange(0.0f, 0.35f));
+    setRaw("osc3_level", randRange(0.0f, 0.30f));
+    setRaw("osc3_decay_ms", randRange(25.0f, 180.0f));
+    setRaw("osc4_level", 0.0f);
+    setRaw("osc4_bypass_flt", 0.0f);
+    setRaw("pitch_env_st", 0.0f);
+    setRaw("pitch_env_ms", 35.0f);
+    setRaw("sub_level", randRange(0.0f, 0.25f));
+    setRaw("tex_mode", static_cast<float>(randInt(0, 3)));
+    setRaw("tex_level", randRange(0.0f, 0.22f));
+    setRaw("filter_type", 0.0f);
+    setRaw("filter_keytrack", randRange(0.25f, 0.75f));
+    setRaw("lfo_shape", static_cast<float>(randInt(0, 2)));
+    setRaw("lfo_target", static_cast<float>(randInt(0, 3)));
+    setRaw("lfo_rate", randRange(0.2f, 4.5f));
+    setRaw("lfo_depth", randRange(0.05f, 0.32f));
+    setRaw("fx_chorus", randRange(0.10f, 0.45f));
+    setRaw("fx_delay", randRange(0.12f, 0.42f));
+    setRaw("fx_reverb", randRange(0.18f, 0.58f));
+    setRaw("fx_warmth", randRange(0.10f, 0.42f));
+    setRaw("fx_phaser", randRange(0.0f, 0.28f));
+    setRaw("fx_lofi", randRange(0.0f, 0.22f));
+
+    switch (archetype) {
+        case 0: { // Glassy / Acoustic Pluck
+            const int pool[] = { static_cast<int>(WavetableId::HarpPluck), static_cast<int>(WavetableId::KalimbaTine),
+                                 static_cast<int>(WavetableId::AcousticPluck), static_cast<int>(WavetableId::WoodyMarimba),
+                                 static_cast<int>(WavetableId::CrystalGlass), static_cast<int>(WavetableId::SitarTwang) };
+            wA = pool[randInt(0, 5)];
+            wB = pool[randInt(0, 5)];
+            setRaw("amp_attack", randRange(1.0f, 8.0f));
+            setRaw("amp_decay", randRange(180.0f, 650.0f));
+            setRaw("amp_sustain", randRange(0.0f, 0.18f));
+            setRaw("amp_release", randRange(160.0f, 600.0f));
+            setRaw("flt_attack", 1.0f);
+            setRaw("flt_decay", randRange(90.0f, 380.0f));
+            setRaw("flt_sustain", randRange(0.05f, 0.25f));
+            setRaw("flt_release", randRange(120.0f, 400.0f));
+            setRaw("filter_cutoff", randRange(900.0f, 3600.0f));
+            setRaw("filter_env_amt", randRange(0.35f, 0.78f));
+            setRaw("filter_res", randRange(0.10f, 0.35f));
+            setRaw("fm_depth", randRange(0.08f, 0.42f));
+            setRaw("fm_decay_ms", randRange(30.0f, 160.0f));
+            setRaw("osc_unison", static_cast<float>(randInt(1, 3)));
+            setRaw("osc_detune", randRange(4.0f, 16.0f));
+            setRaw("fx_delay", randRange(0.22f, 0.52f));
+            setRaw("fx_reverb", randRange(0.25f, 0.55f));
+            label = "Inspire: Crystal Pluck";
+            break;
+        }
+        case 1: { // Lush Atmospheric Pad
+            const int pool[] = { static_cast<int>(WavetableId::ChoirEnsemble), static_cast<int>(WavetableId::LushString),
+                                 static_cast<int>(WavetableId::BowedCello), static_cast<int>(WavetableId::TapeSynth),
+                                 static_cast<int>(WavetableId::VocalFormantAh), static_cast<int>(WavetableId::VocalFormantEe) };
+            wA = pool[randInt(0, 5)];
+            wB = pool[randInt(0, 5)];
+            setRaw("amp_attack", randRange(220.0f, 950.0f));
+            setRaw("amp_decay", randRange(500.0f, 1400.0f));
+            setRaw("amp_sustain", randRange(0.72f, 0.96f));
+            setRaw("amp_release", randRange(700.0f, 2200.0f));
+            setRaw("flt_attack", randRange(250.0f, 1100.0f));
+            setRaw("flt_decay", randRange(600.0f, 1600.0f));
+            setRaw("flt_sustain", randRange(0.45f, 0.85f));
+            setRaw("flt_release", randRange(600.0f, 1800.0f));
+            setRaw("filter_cutoff", randRange(700.0f, 2800.0f));
+            setRaw("filter_env_amt", randRange(0.15f, 0.48f));
+            setRaw("osc_unison", static_cast<float>(randInt(3, 5)));
+            setRaw("osc_detune", randRange(12.0f, 28.0f));
+            setRaw("osc_spread", randRange(65.0f, 100.0f));
+            setRaw("fx_chorus", randRange(0.28f, 0.65f));
+            setRaw("fx_reverb", randRange(0.48f, 0.82f));
+            setRaw("fx_phaser", randRange(0.10f, 0.42f));
+            label = "Inspire: Lush Pad";
+            break;
+        }
+        case 2: { // Dreamy Keys / FM EP
+            const int pool[] = { static_cast<int>(WavetableId::FmRhodes), static_cast<int>(WavetableId::ElectricTine),
+                                 static_cast<int>(WavetableId::Clavinet), static_cast<int>(WavetableId::PipeOrgan),
+                                 static_cast<int>(WavetableId::TapeSynth), static_cast<int>(WavetableId::WarmTriangle) };
+            wA = pool[randInt(0, 5)];
+            wB = pool[randInt(0, 5)];
+            setRaw("amp_attack", randRange(2.0f, 16.0f));
+            setRaw("amp_decay", randRange(450.0f, 1300.0f));
+            setRaw("amp_sustain", randRange(0.25f, 0.62f));
+            setRaw("amp_release", randRange(260.0f, 850.0f));
+            setRaw("filter_cutoff", randRange(1400.0f, 5200.0f));
+            setRaw("filter_env_amt", randRange(0.22f, 0.55f));
+            setRaw("fm_depth", randRange(0.12f, 0.45f));
+            setRaw("fm_decay_ms", randRange(80.0f, 320.0f));
+            setRaw("osc_unison", static_cast<float>(randInt(1, 3)));
+            setRaw("osc_detune", randRange(4.0f, 14.0f));
+            setRaw("fx_chorus", randRange(0.22f, 0.55f));
+            setRaw("fx_lofi", randRange(0.05f, 0.35f));
+            label = "Inspire: Dream Keys";
+            break;
+        }
+        case 3: { // Expressive Lead
+            const int pool[] = { static_cast<int>(WavetableId::AcidSquelch), static_cast<int>(WavetableId::BrassHorn),
+                                 static_cast<int>(WavetableId::SuperSaw), static_cast<int>(WavetableId::AnalogSaw),
+                                 static_cast<int>(WavetableId::HollowFlute), static_cast<int>(WavetableId::SitarTwang) };
+            wA = pool[randInt(0, 5)];
+            wB = pool[randInt(0, 5)];
+            setRaw("mono_legato", 1.0f);
+            setRaw("glide_ms", randRange(25.0f, 110.0f));
+            setRaw("amp_attack", randRange(3.0f, 22.0f));
+            setRaw("amp_decay", randRange(220.0f, 650.0f));
+            setRaw("amp_sustain", randRange(0.65f, 0.95f));
+            setRaw("amp_release", randRange(120.0f, 380.0f));
+            setRaw("filter_cutoff", randRange(1600.0f, 6500.0f));
+            setRaw("filter_res", randRange(0.18f, 0.52f));
+            setRaw("filter_env_amt", randRange(0.25f, 0.65f));
+            setRaw("osc_unison", static_cast<float>(randInt(2, 4)));
+            setRaw("osc_detune", randRange(8.0f, 22.0f));
+            setRaw("fx_delay", randRange(0.20f, 0.48f));
+            label = "Inspire: Synth Lead";
+            break;
+        }
+        case 4: { // Bell / Mallet / Chime
+            const int pool[] = { static_cast<int>(WavetableId::GlassyBell), static_cast<int>(WavetableId::CrystalGlass),
+                                 static_cast<int>(WavetableId::MetallicGong), static_cast<int>(WavetableId::KalimbaTine),
+                                 static_cast<int>(WavetableId::MetallicFM) };
+            wA = pool[randInt(0, 4)];
+            wB = pool[randInt(0, 4)];
+            setRaw("osc_b_semi", static_cast<float>(randInt(0, 1) ? 12 : 7));
+            setRaw("amp_attack", randRange(1.0f, 6.0f));
+            setRaw("amp_decay", randRange(450.0f, 1500.0f));
+            setRaw("amp_sustain", randRange(0.0f, 0.15f));
+            setRaw("amp_release", randRange(500.0f, 1600.0f));
+            setRaw("filter_cutoff", randRange(2400.0f, 8500.0f));
+            setRaw("fm_depth", randRange(0.25f, 0.68f));
+            setRaw("fm_decay_ms", randRange(60.0f, 280.0f));
+            setRaw("fx_reverb", randRange(0.45f, 0.78f));
+            setRaw("fx_delay", randRange(0.25f, 0.55f));
+            label = "Inspire: Glass Bell";
+            break;
+        }
+        case 5: { // Vocal / Choir / Formant
+            const int pool[] = { static_cast<int>(WavetableId::VocalFormantAh), static_cast<int>(WavetableId::VocalFormantOo),
+                                 static_cast<int>(WavetableId::VocalFormantEe), static_cast<int>(WavetableId::ChoirEnsemble) };
+            wA = pool[randInt(0, 3)];
+            wB = pool[(wA + 1) % 4];
+            setRaw("amp_attack", randRange(90.0f, 450.0f));
+            setRaw("amp_decay", randRange(400.0f, 1000.0f));
+            setRaw("amp_sustain", randRange(0.75f, 0.95f));
+            setRaw("amp_release", randRange(450.0f, 1300.0f));
+            setRaw("lfo_target", 0.0f); // Morph vowel
+            setRaw("lfo_rate", randRange(0.25f, 1.8f));
+            setRaw("lfo_depth", randRange(0.25f, 0.65f));
+            setRaw("osc_unison", static_cast<float>(randInt(3, 5)));
+            setRaw("osc_detune", randRange(10.0f, 24.0f));
+            setRaw("fx_reverb", randRange(0.45f, 0.80f));
+            label = "Inspire: Vocal Choir";
+            break;
+        }
+        case 6: { // Gritty Bass / Brass Stab
+            const int pool[] = { static_cast<int>(WavetableId::SubGrowl), static_cast<int>(WavetableId::GrittyReese),
+                                 static_cast<int>(WavetableId::AcidSquelch), static_cast<int>(WavetableId::BrassHorn),
+                                 static_cast<int>(WavetableId::Clavinet) };
+            wA = pool[randInt(0, 4)];
+            wB = pool[randInt(0, 4)];
+            setRaw("amp_attack", randRange(2.0f, 14.0f));
+            setRaw("amp_decay", randRange(180.0f, 520.0f));
+            setRaw("amp_sustain", randRange(0.35f, 0.75f));
+            setRaw("amp_release", randRange(90.0f, 280.0f));
+            setRaw("filter_cutoff", randRange(650.0f, 2600.0f));
+            setRaw("filter_res", randRange(0.22f, 0.58f));
+            setRaw("filter_env_amt", randRange(0.42f, 0.85f));
+            setRaw("sub_level", randRange(0.25f, 0.65f));
+            setRaw("fx_warmth", randRange(0.35f, 0.78f));
+            setRaw("fx_reverb", randRange(0.05f, 0.25f));
+            label = "Inspire: Gritty Stab";
+            break;
+        }
+        default: { // Experimental FM / Texture
+            setRaw("osc_b_semi", static_cast<float>(randInt(-12, 12)));
+            setRaw("amp_attack", randRange(12.0f, 380.0f));
+            setRaw("amp_decay", randRange(300.0f, 1100.0f));
+            setRaw("amp_sustain", randRange(0.30f, 0.80f));
+            setRaw("amp_release", randRange(350.0f, 1400.0f));
+            setRaw("fm_depth", randRange(0.30f, 0.82f));
+            setRaw("fm_decay_ms", randRange(80.0f, 500.0f));
+            setRaw("osc1_warp_amt", randRange(0.30f, 0.80f));
+            setRaw("fx_phaser", randRange(0.20f, 0.65f));
+            setRaw("fx_delay", randRange(0.28f, 0.62f));
+            setRaw("fx_reverb", randRange(0.38f, 0.76f));
+            label = "Inspire: FM Texture";
+            break;
+        }
+    }
+
+    setRaw("osc_a_wave", static_cast<float>(wA));
+    setRaw("osc_b_wave", static_cast<float>(wB));
+    setRaw("osc_morph", randRange(0.15f, 0.85f));
+    return label;
+}
+
 void AngelSynthDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
                                             juce::MidiBuffer& midiMessages,
                                             const MusicalContext& ctx) {
@@ -464,14 +789,24 @@ void AngelSynthDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
 
     const bool monoLegato = getParamValue("mono_legato", 0.0f) >= 0.5f;
     const float glideMs = getParamValue("glide_ms", 0.0f);
+    const auto arpMode = static_cast<SynthArpeggiator::Mode>(
+        std::clamp(static_cast<int>(std::lround(getParamValue("arp_mode", 0.0f))), 0, 5));
 
-    // Parse MIDI events with sample-accurate offset handling (per-block for smooth polyphony)
+    // Parse MIDI events with optional built-in Arpeggiator routing
     for (const auto meta : midiMessages) {
         const auto msg = meta.getMessage();
         if (msg.isNoteOn()) {
-            handleNoteOn(msg.getNoteNumber(), msg.getFloatVelocity(), monoLegato, glideMs);
+            if (arpMode != SynthArpeggiator::Mode::Off) {
+                arp_.noteOn(msg.getNoteNumber(), msg.getFloatVelocity());
+            } else {
+                handleNoteOn(msg.getNoteNumber(), msg.getFloatVelocity(), monoLegato, glideMs);
+            }
         } else if (msg.isNoteOff()) {
-            handleNoteOff(msg.getNoteNumber());
+            if (arpMode != SynthArpeggiator::Mode::Off) {
+                arp_.noteOff(msg.getNoteNumber());
+            } else {
+                handleNoteOff(msg.getNoteNumber());
+            }
         } else if (msg.isPitchWheel()) {
             const float norm = (static_cast<float>(msg.getPitchWheelValue()) - 8192.0f) / 8192.0f;
             pitchBendSemis_ = norm * 2.0f;
@@ -486,6 +821,7 @@ void AngelSynthDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
                 }
             }
         } else if (msg.isAllNotesOff() || msg.isAllSoundOff()) {
+            arp_.reset();
             for (auto& v : voices_) {
                 if (v.active) {
                     v.held = false;
@@ -494,6 +830,16 @@ void AngelSynthDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
                 }
             }
         }
+    }
+
+    if (arpMode != SynthArpeggiator::Mode::Off) {
+        static constexpr double kArpRates[6] = { 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125 };
+        const int rIdx = std::clamp(static_cast<int>(std::lround(getParamValue("arp_rate", 3.0f))), 0, 5);
+        const int octs = std::clamp(static_cast<int>(std::lround(getParamValue("arp_octaves", 1.0f))), 1, 4);
+        const float gate01 = std::clamp(getParamValue("arp_gate", 65.0f) * 0.01f, 0.1f, 0.95f);
+        const auto ev = arp_.advance(numSamples, arpMode, ctx.bpm > 20.0 ? ctx.bpm : 120.0, kArpRates[rIdx], octs, gate01);
+        if (ev.emitNoteOff && ev.offNote >= 0) handleNoteOff(ev.offNote);
+        if (ev.emitNoteOn && ev.onNote >= 0) handleNoteOn(ev.onNote, ev.onVel, monoLegato, glideMs);
     }
 
     // Read discrete / slow params once per block
@@ -810,8 +1156,19 @@ void AngelSynthDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
             float fR = 0.0f;
             if (fltMode == SynthZdfFilter::Mode::CombPos || fltMode == SynthZdfFilter::Mode::CombNeg) {
                 const bool negComb = (fltMode == SynthZdfFilter::Mode::CombNeg);
-                fL = v.combL.process(sigL, cutoffMod, voiceRes, negComb);
-                fR = v.combR.process(sigR, cutoffMod, voiceRes, negComb);
+                // When key-tracking is >= 90%, lock comb waveguide to exact note pitch (Karplus-Strong physical resonator)
+                // and inject a brief organic mallet/pluck exciter burst on note-on for realistic physical attack.
+                const bool isPhysical = (fltKeyTrack01 >= 0.90f);
+                const float combFreq = isPhysical
+                    ? std::clamp(v.currentFreqHz * (negComb ? 2.0f : 1.0f), 40.0f, 12000.0f)
+                    : cutoffMod;
+                if (isPhysical && v.osc3EnvLevel > 0.02f) {
+                    const float burst = (v.texture.process(static_cast<SynthTextureGenerator::Mode>(1)) * 0.25f) * v.osc3EnvLevel;
+                    sigL += burst;
+                    sigR -= burst * 0.85f;
+                }
+                fL = v.combL.process(sigL, combFreq, voiceRes, negComb);
+                fR = v.combR.process(sigR, combFreq, voiceRes, negComb);
             } else {
                 fL = v.filterL.process(sigL, fltMode, cutoffMod, voiceRes, effWarmth * 0.35f);
                 fR = v.filterR.process(sigR, fltMode, cutoffMod, voiceRes, effWarmth * 0.35f);

@@ -106,7 +106,17 @@ const std::vector<DrumPreset>& getDrumSynthPresets() {
         makeP("R&B Mellow Tom",      "R&B",       M::TomConga,  -3.0f, 260.0f, 48.0f, 30.0f,  8.0f,  0.0f, 0, 0, 20.0f),
         makeP("Trap Sub Tom",        "Trap",      M::TomConga, -10.0f, 520.0f, 80.0f, 44.0f, 48.0f,  0.0f, 2, 1, 12.0f),
         makeP("Lo-Fi Tape Conga",    "Lo-Fi",     M::TomConga,   1.0f, 200.0f, 52.0f, 22.0f, 58.0f,  0.0f, 1, 2, 16.0f),
-        makeP("High Afro Bongo",     "Afrobeats", M::TomConga,  12.0f, 110.0f, 82.0f, 72.0f, 10.0f,  0.0f, 1, 0, 30.0f)
+        makeP("High Afro Bongo",     "Afrobeats", M::TomConga,  12.0f, 110.0f, 82.0f, 72.0f, 10.0f,  0.0f, 1, 0, 30.0f),
+
+        // Crash Cymbal, Ride Cymbal, Cowbell, Woodblock / Clave (8 new presets -> 72 total)
+        makeP("Bright Studio Crash", "808/909",   M::CrashCymbal,    0.0f, 1600.0f, 68.0f, 74.0f, 10.0f, -2.0f, 0, 0, 62.0f),
+        makeP("Dark Trap Crash",     "Trap",      M::CrashCymbal,   -4.0f, 1850.0f, 55.0f, 38.0f, 22.0f, -2.0f, 1, 0, 72.0f),
+        makeP("Crisp Jazz Ride",     "R&B",       M::RideCymbal,     2.0f, 1100.0f, 72.0f, 66.0f,  6.0f, -2.0f, 0, 0, 48.0f),
+        makeP("Club Ping Ride",      "808/909",   M::RideCymbal,     4.0f,  850.0f, 88.0f, 80.0f, 16.0f, -2.0f, 1, 1, 44.0f),
+        makeP("Classic 808 Cowbell", "808/909",   M::Cowbell,        0.0f,  340.0f, 78.0f, 58.0f, 18.0f, -1.0f, 0, 0, 14.0f),
+        makeP("Phonk Gritty Bell",   "Trap",      M::Cowbell,       -2.0f,  290.0f, 88.0f, 68.0f, 52.0f, -1.0f, 1, 1, 20.0f),
+        makeP("Afro Hollow Clave",   "Afrobeats", M::WoodblockClave, 0.0f,  110.0f, 84.0f, 62.0f,  6.0f, -1.0f, 0, 0, 18.0f),
+        makeP("Amapiano Woodblock",  "Amapiano",  M::WoodblockClave, 4.0f,   95.0f, 90.0f, 72.0f, 10.0f, -1.0f, 1, 0, 22.0f)
     };
     return presets;
 }

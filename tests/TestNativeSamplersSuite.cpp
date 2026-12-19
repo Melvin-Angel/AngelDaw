@@ -192,6 +192,64 @@ void testMultiSampler() {
     inst2->setStateInformation(mb.getData(), static_cast<int>(mb.getSize()));
     auto* ms2 = dynamic_cast<MultiSamplerDevice*>(inst2.get());
     assert(ms2 != nullptr && ms2->getZoneCount() == 2);
+
+    // Phase 1: vel_to_start & bipolar vel_to_filter exposed on MultiSampler
+    if (!ms->getApvts().getParameter("vel_to_start")) { std::cerr << "FAIL: MultiSampler missing vel_to_start\n"; std::exit(1); }
+    auto* vtf = ms->getApvts().getParameter("vel_to_filter");
+    if (!vtf || vtf->getNormalisableRange().start >= 0.0f) { std::cerr << "FAIL: MultiSampler vel_to_filter not bipolar\n"; std::exit(1); }
+
+    // Phase 1: QuickSampler Beat vs Region distinct, 64 transient cap, vel_to_start exposed
+    auto qsInst = NativeDeviceRegistry::createDevice("angeldaw.quick_sampler");
+    auto* qs = dynamic_cast<QuickSamplerDevice*>(qsInst.get());
+    if (!qs || !qs->getApvts().getParameter("vel_to_start")) { std::cerr << "FAIL: QuickSampler missing vel_to_start\n"; std::exit(1); }
+    juce::AudioBuffer<float> pulseBuf(2, 48000 * 7); // 7 seconds so 64 transients exceed 0.075s minSpacing
+    pulseBuf.clear();
+    for (int i = 0; i < 64; ++i) {
+        const int pos = i * 4800 + 200;
+        if (pos + 20 < pulseBuf.getNumSamples()) {
+            pulseBuf.setSample(0, pos, 0.9f);
+            pulseBuf.setSample(1, pos, 0.9f);
+            pulseBuf.setSample(0, pos + 1, -0.7f);
+            pulseBuf.setSample(1, pos + 1, -0.7f);
+        }
+    }
+    auto pulseAsset = SampleAsset::createFromBuffer(pulseBuf, 48000.0, "pulses", 60);
+    qs->setSampleAsset(pulseAsset);
+    qs->reslice(static_cast<int>(QuickSamplerDevice::SliceMethod::Beat), 8.0f, 120.0);
+    const auto beatMarkers120 = qs->getSliceMarkersNorm();
+    qs->reslice(static_cast<int>(QuickSamplerDevice::SliceMethod::Beat), 8.0f, 160.0);
+    const auto beatMarkers160 = qs->getSliceMarkersNorm();
+    qs->reslice(static_cast<int>(QuickSamplerDevice::SliceMethod::Region), 8.0f);
+    const auto regionMarkers = qs->getSliceMarkersNorm();
+    if (beatMarkers120.size() == beatMarkers160.size() && beatMarkers120 == beatMarkers160) {
+        std::cerr << "FAIL: Beat slicing did not respond to BPM\n"; std::exit(1);
+    }
+    if (regionMarkers.size() != 8) {
+        std::cerr << "FAIL: Region slicing expected 8 markers, got " << regionMarkers.size() << "\n"; std::exit(1);
+    }
+    qs->reslice(static_cast<int>(QuickSamplerDevice::SliceMethod::Transient), 100.0f);
+    const auto transMarkers = qs->getSliceMarkersNorm();
+    if (transMarkers.size() <= 32) {
+        std::cerr << "FAIL: Transient slicing still capped at 32 (got " << transMarkers.size() << ")\n"; std::exit(1);
+    }
+
+    // Phase 2: Per-slice overrides, LFO2, Warp mode, built-in FX & MultiSampler starter presets
+    QuickSamplerDevice::SliceOverride ov;
+    ov.gainDb = -6.0f;
+    ov.pan = 0.5f;
+    ov.pitchSemis = 3.0f;
+    ov.reverse = true;
+    qs->setSliceOverride(0, ov);
+    const auto gotOv = qs->getSliceOverride(0);
+    if (std::abs(gotOv.gainDb - (-6.0f)) > 1e-4f || !gotOv.reverse) {
+        std::cerr << "FAIL: QuickSampler slice override mismatch\n"; std::exit(1);
+    }
+    if (!qs->getApvts().getParameter("lfo2_depth") || !qs->getApvts().getParameter("warp_mode") || !qs->getApvts().getParameter("fx_reverb")) {
+        std::cerr << "FAIL: QuickSampler missing Phase 2 params\n"; std::exit(1);
+    }
+    if (ms->getFactoryPresets().size() < 6) {
+        std::cerr << "FAIL: MultiSampler expected >= 6 starter presets\n"; std::exit(1);
+    }
 }
 
 void testDrumRackUpgrade() {

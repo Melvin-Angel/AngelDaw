@@ -97,10 +97,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout MultiReverbDevice::createPar
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
 
     // Put 4 core float parameters first for NativeDeviceStripView's 4 core knobs
-    juce::NormalisableRange<float> decayRange(0.2f, 15.0f, 0.05f);
-    decayRange.setSkewForCentre(2.5f);
+    juce::NormalisableRange<float> decayRange(0.2f, 30.0f, 0.05f);
+    decayRange.setSkewForCentre(3.2f);
     layout.add(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{"decay", 1}, "Decay", decayRange, 2.4f,
+        juce::ParameterID{"decay", 1}, "Decay", decayRange, 3.2f,
         juce::AudioParameterFloatAttributes().withLabel("s")));
 
     layout.add(std::make_unique<juce::AudioParameterFloat>(
@@ -144,7 +144,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout MultiReverbDevice::createPar
     juce::NormalisableRange<float> lcRange(20.0f, 800.0f, 1.0f);
     lcRange.setSkewForCentre(140.0f);
     layout.add(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{"low_cut", 1}, "Low Cut", lcRange, 120.0f,
+        juce::ParameterID{"low_cut", 1}, "Low Cut", lcRange, 70.0f,
         juce::AudioParameterFloatAttributes().withLabel("Hz")));
 
     juce::NormalisableRange<float> hcRange(1000.0f, 20000.0f, 1.0f);
@@ -669,11 +669,11 @@ void MultiReverbDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
         const float inL = outL[i];
         const float inR = outR[i];
 
-        const float decaySec = std::clamp(decaySmooth_->getNext(), 0.2f, 15.0f);
+        const float decaySec = std::clamp(decaySmooth_->getNext(), 0.2f, 30.0f);
         const float preDelayMs = std::clamp(preDelaySmooth_->getNext(), 0.0f, 200.0f);
         const float preSamples = preDelaySync ? syncPreSamples : (preDelayMs * 0.001f * sr);
         const float size = std::clamp(sizeSmooth_->getNext(), 0.2f, 2.0f) * modeSizeScale;
-        const float diffCoeff = std::clamp(diffusionSmooth_->getNext() * 0.01f, 0.0f, 1.0f) * 0.68f;
+        const float diffCoeff = std::clamp(diffusionSmooth_->getNext() * 0.01f, 0.0f, 1.0f) * 0.74f;
         const float modAmt = std::clamp(modulationSmooth_->getNext() * 0.01f, 0.0f, 1.0f);
         const float lowCutHz = std::clamp(lowCutSmooth_->getNext(), 20.0f, 800.0f);
         const float highCutHz = std::clamp(highCutSmooth_->getNext(), 1000.0f, std::min(20000.0f, sr * 0.45f));
@@ -710,9 +710,9 @@ void MultiReverbDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
             diffR = diffusersR_[static_cast<size_t>(d)].process(diffR, diffCoeff, lenR);
         }
 
-        // Read 8 FDN delay lines with subtle LFO modulation
+        // Read 8 FDN delay lines with lush chorus-style LFO modulation
         std::array<float, kNumFdnChannels> fdnOut{};
-        const float modDepthSamples = modAmt * 14.0f * srScale;
+        const float modDepthSamples = modAmt * 24.0f * srScale;
 
         for (int c = 0; c < kNumFdnChannels; ++c) {
             const float lfo = std::sin(fdnLfoPhase_[static_cast<size_t>(c)]);
@@ -764,27 +764,32 @@ void MultiReverbDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
             if (shimmerGrainPhase_ >= 1.0f) shimmerGrainPhase_ -= 1.0f;
         }
 
-        // Write back into FDN delay lines with RT60-calibrated feedback gains
+        // Write back into FDN delay lines with RT60-calibrated feedback gains + lush unity injection
         for (int c = 0; c < kNumFdnChannels; ++c) {
             float g = 1.0f;
             if (!freeze) {
                 const float delaySec = (kFdnBase[c] * srScale * size) / sr;
                 g = std::pow(10.0f, (-3.0f * delaySec) / decaySec);
-                g = std::clamp(g, 0.0f, 0.998f);
+                g = std::clamp(g, 0.0f, 0.9985f);
             }
 
-            const float inInject = freeze ? 0.0f : ((c & 1) == 0 ? diffL : diffR) * 0.35f;
+            const float inInject = freeze ? 0.0f : ((c & 1) == 0 ? diffL : diffR) * 0.62f;
             float fbSample = mixed[static_cast<size_t>(c)] * g;
             if (shimmerAmt > 0.001f) {
                 const float shimTap = ((c & 1) == 0) ? shimL : shimR;
-                fbSample = std::tanh(fbSample * (1.0f - 0.35f * shimmerAmt) + shimTap * (shimmerAmt * 0.65f));
+                fbSample = std::tanh(fbSample * (1.0f - 0.30f * shimmerAmt) + shimTap * (shimmerAmt * 0.72f));
+            } else {
+                // Subtle analog-style soft limiting prevents runaway resonance while keeping dense bloom
+                fbSample = std::tanh(fbSample * 0.95f) * 1.0526f;
             }
             fdnLines_[static_cast<size_t>(c)].write(inInject + fbSample);
         }
 
-        // Stereo output tap: immediate diffused early onset + 8-channel FDN tail
-        float wetL = 0.25f * (fdnOut[0] + fdnOut[2] + fdnOut[4] + fdnOut[6]) + diffL * earlyMix;
-        float wetR = 0.25f * (fdnOut[1] + fdnOut[3] + fdnOut[5] + fdnOut[7]) + diffR * earlyMix;
+        // Decorrelated stereo output tap (alternating polarity for huge lush stereo wash)
+        const float tailL = 0.48f * (fdnOut[0] - fdnOut[2] + fdnOut[4] - fdnOut[6]);
+        const float tailR = 0.48f * (fdnOut[1] + fdnOut[3] - fdnOut[5] - fdnOut[7]);
+        float wetL = std::tanh((tailL + diffL * earlyMix) * 0.90f) * 1.11f;
+        float wetR = std::tanh((tailR + diffR * earlyMix) * 0.90f) * 1.11f;
 
         if (width != 1.0f) {
             const float mid  = 0.5f * (wetL + wetR);

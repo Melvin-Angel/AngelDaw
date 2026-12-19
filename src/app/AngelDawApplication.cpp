@@ -8,9 +8,17 @@ namespace angeldaw {
 
 namespace {
 std::unique_ptr<PluginSandboxWorker> gSandboxWorker;
+
+void angelDawCrashHandler(void*) {
+    const auto crashFile = PluginHostManager::getAppDataDir().getChildFile("crash.log");
+    const auto stamp = juce::Time::getCurrentTime().toISO8601(true);
+    const auto trace = juce::SystemStats::getStackBacktrace();
+    crashFile.appendText("\n=== AngelDaw Crash @ " + stamp + " ===\n" + trace + "\n");
+}
 } // namespace
 
 void AngelDawApplication::initialise(const juce::String& commandLine) {
+    juce::SystemStats::setApplicationCrashHandler(angelDawCrashHandler);
     if (commandLine.contains("--host-plugin")) {
         auto args = juce::StringArray::fromTokens(commandLine, true);
         const int idx = args.indexOf("--host-plugin");

@@ -3,6 +3,7 @@
 #include "../NativeDeviceBase.h"
 #include "../samplers/SampleAsset.h"
 #include "../samplers/SamplerVoiceCore.h"
+#include "../synths/SynthDspModules.h"
 
 #include <array>
 #include <atomic>
@@ -50,6 +51,15 @@ public:
         std::string name;
     };
 
+    struct SliceOverride {
+        float gainDb = 0.0f;
+        float pan = 0.0f;
+        float pitchSemis = 0.0f;
+        bool reverse = false;
+        int chokeGroup = 1;
+        float filterCutoffOffsetOct = 0.0f;
+    };
+
     static constexpr int kMaxSlices = 64;
 
     QuickSamplerDevice();
@@ -79,8 +89,10 @@ public:
     // -------------------------------------------------------------------------
     std::vector<float> getSliceMarkersNorm() const;
     void setSliceMarkersNorm(const std::vector<float>& markers);
-    void reslice(int sliceMethod, float sensitivityOrCount);
+    void reslice(int sliceMethod, float sensitivityOrCount, double bpm = 0.0);
     std::vector<SliceDefinition> getSliceDefinitions() const;
+    SliceOverride getSliceOverride(int sliceIndex) const;
+    void setSliceOverride(int sliceIndex, const SliceOverride& ov);
 
     std::function<void()> onSliceToDrumRackRequested;
 
@@ -138,6 +150,7 @@ private:
 
     // Double-buffered slice markers for lock-free audio-thread reads
     std::array<std::array<float, kMaxSlices>, 2> sliceSlots_{};
+    std::array<std::array<SliceOverride, kMaxSlices>, 2> sliceOverrideSlots_{};
     std::array<int, 2> sliceCounts_{ { 0, 0 } };
     std::atomic<int> activeSliceSlot_{0};
     mutable std::mutex sliceWriteMutex_;
@@ -149,7 +162,9 @@ private:
     std::atomic<int> previewReadPos_{0};
 
     SamplerVoiceCore voiceCore_;
+    SynthMasterFx masterFx_;
     float pitchBendSemitones_ = 0.0f;
+    std::atomic<double> lastBpm_{120.0};
 };
 
 } // namespace angeldaw

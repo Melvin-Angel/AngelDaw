@@ -156,7 +156,7 @@ ClapPluginInstance::ClapPluginInstance()
     host_.name = "AngelDaw";
     host_.vendor = "AngelDaw Audio";
     host_.url = "https://angeldaw.audio";
-    host_.version = "1.0.0-rc1";
+    host_.version = "1.0.0";
     host_.get_extension = &ClapPluginInstance::hostGetExtension;
     host_.request_restart = &ClapPluginInstance::hostRequestRestart;
     host_.request_process = &ClapPluginInstance::hostRequestProcess;

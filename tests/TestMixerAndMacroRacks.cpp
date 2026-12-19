@@ -1,4 +1,5 @@
 #include "audio/AudioGraphBuilder.h"
+#include "audio/dsp/ParallelRackProcessor.h"
 #include "audio/TrackMeterState.h"
 #include "model/DeviceModel.h"
 #include "model/FxRackModel.h"
@@ -250,6 +251,34 @@ void testGroupAndMacroSerializationRoundTrip() {
     std::cout << "[PASS] DeviceGroupModel, collapsed state, Macro Knobs & Mappings serialization (project + rack)\n";
 }
 
+void testParallelRackProcessorLr4AndPdc() {
+    ParallelRackProcessor prp;
+    prp.prepare(48000.0, 1024);
+
+    // 1. Branch PDC delay alignment check
+    juce::AudioBuffer<float> imp(2, 64);
+    imp.clear();
+    imp.setSample(0, 0, 1.0f);
+    imp.setSample(1, 0, 1.0f);
+    prp.applyBranchDelay(0, imp, 17);
+    CHECK(std::abs(imp.getSample(0, 17) - 1.0f) < 1e-4f);
+    CHECK(std::abs(imp.getSample(0, 0)) < 1e-6f);
+
+    // 2. 3-band LR4 split energy preservation
+    juce::AudioBuffer<float> src(2, 512), lo(2, 512), mid(2, 512), hi(2, 512);
+    for (int i = 0; i < 512; ++i) {
+        const float s = 0.5f * std::sin(2.0f * 3.14159265f * 80.0f * i / 48000.0f)
+                      + 0.5f * std::sin(2.0f * 3.14159265f * 8000.0f * i / 48000.0f);
+        src.setSample(0, i, s);
+        src.setSample(1, i, s);
+    }
+    prp.reset();
+    prp.split3Band(src, lo, mid, hi, 180.0f, 3200.0f);
+    CHECK(lo.getRMSLevel(0, 128, 384) > 0.1f);
+    CHECK(hi.getRMSLevel(0, 128, 384) > 0.1f);
+    std::cout << "[PASS] ParallelRackProcessor LR4 3-band split & PDC branch delay\n";
+}
+
 } // namespace
 
 int main() {
@@ -257,6 +286,7 @@ int main() {
     testTrackMeterAtomicsAndClipLatch();
     testDeviceGroupFlatteningBypassAndMacroAutomation();
     testGroupAndMacroSerializationRoundTrip();
+    testParallelRackProcessorLr4AndPdc();
     std::cout << "TestMixerAndMacroRacks passed.\n";
     return 0;
 }

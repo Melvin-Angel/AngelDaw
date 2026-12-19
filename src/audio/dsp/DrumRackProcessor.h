@@ -78,6 +78,9 @@ public:
         std::atomic<float> sampleAttackMs{0.5f};
         std::atomic<float> sampleDecayMs{800.0f};
         std::atomic<bool> sampleReverse{false};
+        std::atomic<bool> layerBothSources{false};
+        std::atomic<float> sendAGainLinear{0.0f};
+        std::atomic<float> sendBGainLinear{0.0f};
 
         std::atomic<bool> mute{false};
         std::atomic<bool> solo{false};

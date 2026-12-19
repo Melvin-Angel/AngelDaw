@@ -2,6 +2,7 @@
 
 #include "../NativeDeviceBase.h"
 #include "../synths/SynthDspModules.h"
+#include "../synths/SynthModMatrix.h"
 #include "../synths/SynthPresetTypes.h"
 #include "../synths/SynthWavetableBank.h"
 #include "AngelBassPresets.h"
@@ -42,6 +43,12 @@ public:
 
     void mutatePreset(uint32_t seed = 0);
 
+    /**
+     * Full smart bass randomizer: generates a fresh playable 808, Log Drum, Sub/Moog,
+     * Reese, or Dystopian Neuro Bass patch in one click. Returns a short display label.
+     */
+    std::string inspirePreset(uint32_t seed = 0);
+
     // Lock-free UI audition
     void triggerPreviewNote(int midiNote, float velocity = 0.90f) noexcept;
     void releasePreviewNote(int midiNote) noexcept;
@@ -49,6 +56,9 @@ public:
     float getSubMonoCorrelation() const noexcept {
         return subMonoCorrelation_.load(std::memory_order_relaxed);
     }
+
+    SynthModMatrix& getModMatrix() noexcept { return modMatrix_; }
+    SynthMseg& getMseg() noexcept { return mseg_; }
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
@@ -119,6 +129,10 @@ private:
     SynthZdfFilter xoverLpR_;
     SynthLfo reeseLfo_;
     SynthLfo modLfo_;
+    SynthMseg mseg_;
+    SynthModMatrix modMatrix_;
+    SynthZdfFilter driveXoverL_;
+    SynthZdfFilter driveXoverR_;
     SynthZdfFilter reeseNotchL_;
     SynthZdfFilter reeseNotchR_;
 

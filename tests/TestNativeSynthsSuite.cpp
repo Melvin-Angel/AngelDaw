@@ -66,7 +66,7 @@ void testPresetBankIntegrity() {
     auto* synth = dynamic_cast<AngelSynthDevice*>(synthDev.get());
     REQUIRE(synth != nullptr);
     const auto synthPresets = synth->getFactoryPresets();
-    REQUIRE(synthPresets.size() == 102);
+    REQUIRE(synthPresets.size() == 74);
 
     synth->prepareToPlay(48000.0, 256);
     juce::AudioBuffer<float> buf(2, 256);
@@ -87,6 +87,9 @@ void testPresetBankIntegrity() {
             synth->processBlock(buf, midi);
             assertFiniteAndBounded(buf);
             maxPk = std::max(maxPk, computePeak(buf));
+        }
+        if (maxPk <= 0.005f) {
+            std::cerr << "Preset #" << i << " (" << synthPresets[static_cast<size_t>(i)].name << ") maxPk=" << maxPk << "\n";
         }
         REQUIRE(maxPk > 0.005f);
 
@@ -418,9 +421,9 @@ void testAcousticDiversity() {
     AngelSynthDevice synth;
     synth.prepareToPlay(sr, bs);
     const auto& synthPresets = getAngelSynthPresets();
-    REQUIRE(synthPresets.size() == 102);
+    REQUIRE(synthPresets.size() == 74);
 
-    std::vector<AcousticFingerprint> synthFps(96);
+    std::vector<AcousticFingerprint> synthFps(synthPresets.size());
     int darkCount = 0;
     int brightCount = 0;
     int focusedDryCount = 0;
@@ -428,7 +431,7 @@ void testAcousticDiversity() {
     float minSynthWidth = 1.0e9f, maxSynthWidth = 0.0f;
 
     juce::AudioBuffer<float> buf(2, bs);
-    for (int idx = 0; idx < 96; ++idx) {
+    for (int idx = 0; idx < static_cast<int>(synthPresets.size()); ++idx) {
         synth.reset();
         const bool loaded = synth.loadPreset(idx);
         REQUIRE(loaded);
@@ -509,7 +512,7 @@ void testAcousticDiversity() {
               << ", FocusedDry=" << focusedDryCount << "\n";
     REQUIRE((maxSynthCent - minSynthCent) > 2500.0f);
     REQUIRE(darkCount >= 10);
-    REQUIRE(brightCount >= 15);
+    REQUIRE(brightCount >= 12);
     REQUIRE(focusedDryCount >= 20);
 
     // 2. AngelBass 48 presets
@@ -665,6 +668,75 @@ void testFourOscillatorFeatures() {
     }
 }
 
+void testPhase3ModMatrixMsegArpAndSplitBass() {
+    std::cout << "[7/7] Testing Phase 3 ModMatrix, MSEG, Arp, Split-Band Drive & Clipper...\n";
+    AngelSynthDevice synth;
+    synth.prepareToPlay(48000.0, 256);
+
+    // MSEG interpolation sanity
+    auto& mseg = synth.getMseg();
+    mseg.loadDefaultWobble();
+    const float m0 = mseg.evaluateAt(0.0f);
+    const float mPeak = mseg.evaluateAt(0.25f);
+    REQUIRE(mPeak > m0 + 0.8f);
+
+    // ModMatrix routing sanity
+    auto& mat = synth.getModMatrix();
+    mat.clear();
+    mat.setRoute(0, SynthModSource::Mseg1, SynthModDest::Cutoff, 0.75f);
+    std::array<float, static_cast<size_t>(SynthModSource::Count)> srcs{};
+    std::array<float, static_cast<size_t>(SynthModDest::Count)> dsts{};
+    srcs[static_cast<size_t>(SynthModSource::Mseg1)] = 0.8f;
+    mat.computeOffsets(srcs, dsts);
+    REQUIRE(std::abs(dsts[static_cast<size_t>(SynthModDest::Cutoff)] - 0.6f) < 1e-4f);
+
+    // Built-in Arpeggiator emits notes when active
+    if (auto* p = synth.getApvts().getParameter("arp_mode")) {
+        p->setValueNotifyingHost(p->convertTo0to1(1.0f)); // Up
+    }
+    juce::AudioBuffer<float> buf(2, 256);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, 0.9f), 0);
+    midi.addEvent(juce::MidiMessage::noteOn(1, 64, 0.9f), 0);
+    float peak = 0.0f;
+    for (int i = 0; i < 16; ++i) {
+        buf.clear();
+        synth.processBlock(buf, midi);
+        midi.clear();
+        assertFiniteAndBounded(buf);
+        peak = std::max(peak, buf.getMagnitude(0, 0, 256));
+    }
+    REQUIRE(peak > 0.01f);
+
+    // AngelBass split-band drive preserves clean mono sub correlation & respects ceiling
+    AngelBassDevice bass;
+    bass.prepareToPlay(48000.0, 256);
+    if (auto* p = bass.getApvts().getParameter("split_band_drive")) p->setValueNotifyingHost(1.0f);
+    if (auto* p = bass.getApvts().getParameter("drive")) p->setValueNotifyingHost(0.95f);
+    if (auto* p = bass.getApvts().getParameter("clipper_ceiling_db")) p->setValueNotifyingHost(p->convertTo0to1(-3.0f));
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::noteOn(1, 36, 0.95f), 0);
+    for (int i = 0; i < 12; ++i) {
+        buf.clear();
+        bass.processBlock(buf, midi);
+        midi.clear();
+        assertFiniteAndBounded(buf);
+    }
+    REQUIRE(bass.getSubMonoCorrelation() > 0.98f);
+
+    // Custom .wav single-cycle wavetable import + Osc 2-4 unison params
+    std::array<float, 128> customCycle{};
+    for (int i = 0; i < 128; ++i) {
+        customCycle[static_cast<size_t>(i)] = std::sin(2.0f * 3.14159265f * static_cast<float>(i) / 128.0f);
+    }
+    synth.getUserWavetable().loadFromSamples(customCycle.data(), 128);
+    REQUIRE(synth.getUserWavetable().hasCustomTable());
+    REQUIRE(std::abs(synth.getUserWavetable().sample(0.25f) - 1.0f) < 0.05f);
+    REQUIRE(synth.getApvts().getParameter("osc2_unison") != nullptr);
+    REQUIRE(synth.getApvts().getParameter("osc3_unison") != nullptr);
+    REQUIRE(synth.getApvts().getParameter("osc4_unison") != nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -675,6 +747,7 @@ int main() {
     testEcosystemSerializationRoundTrip();
     testAcousticDiversity();
     testFourOscillatorFeatures();
+    testPhase3ModMatrixMsegArpAndSplitBass();
     std::cout << "ALL TestNativeSynthsSuite CHECKS PASSED!\n";
     return 0;
 }

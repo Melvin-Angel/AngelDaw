@@ -478,16 +478,18 @@ std::vector<DiscoveredPluginInfo> getBuiltInStockPlugins() {
         DiscoveredPluginInfo info;
         info.id = id;
         info.name = name;
-        info.manufacturer = bundledDefault ? "AngelDaw Default" : "AngelDaw Stock";
-        info.format = "Stock";
+        info.manufacturer = "AngelDaw Native";
+        info.format = "Native";
         info.fileOrIdentifier = id;
         info.isInstrument = isInst;
-        info.isBundledDefault = bundledDefault;
+        info.isBundledDefault = false;
         info.defaultRole = role;
         info.juceDesc.name = name;
         info.juceDesc.manufacturerName = info.manufacturer;
-        info.juceDesc.pluginFormatName = "Stock";
+        info.juceDesc.pluginFormatName = "Native";
+        info.juceDesc.category = isInst ? "Instruments" : "Utility";
         info.juceDesc.fileOrIdentifier = id;
+        info.juceDesc.isInstrument = isInst;
         return info;
     };
     return {

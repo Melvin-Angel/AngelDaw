@@ -827,6 +827,12 @@ MainWorkspaceComponent::MainWorkspaceComponent()
         const auto appDir = std::filesystem::path(PluginHostManager::getAppDataDir().getFullPathName().toStdString());
         ProjectSerializer::writeSessionLock(appDir);
     }
+    agentBridge_ = std::make_unique<AgentBridge>(project_, audioEngine_, [this]() {
+        audioEngine_.rebuildGraph(project_);
+        syncAllViews();
+    });
+    agentBridge_->start(47891);
+
     startTimerHz(30);
 }
 
@@ -878,6 +884,9 @@ void MainWorkspaceComponent::checkCrashRecovery() {
                     ProjectModel recovered;
                     std::filesystem::path srcFolder;
                     if (ProjectSerializer::loadAutosave(appDir / "autosave", recovered, srcFolder)) {
+                        safeThis->bottomDock_.getFxChain().closeAllNativePluginWindows();
+                        safeThis->commandManager_.closeAllClipEditors();
+                        safeThis->audioEngine_.getPluginHost().clearAllSlotInstances();
                         safeThis->project_ = std::move(recovered);
                         safeThis->currentProjectFolder_ = srcFolder;
                         if (!srcFolder.empty()) {
@@ -987,10 +996,22 @@ void MainWorkspaceComponent::timerCallback() {
     }
 
     const int64_t nowMs = juce::Time::currentTimeMillis();
-    if (projectDirty_ && !audioEngine_.getTransport().isRecording() && (nowMs - lastAutosaveMs_ >= 30000)) {
-        lastAutosaveMs_ = nowMs;
-        const auto appDir = std::filesystem::path(PluginHostManager::getAppDataDir().getFullPathName().toStdString());
-        ProjectSerializer::saveAutosave(project_, appDir / "autosave", currentProjectFolder_);
+    if (!audioEngine_.getTransport().isRecording() && (nowMs - lastAutosaveMs_ >= 30000)) {
+        auto hasAnyPlugins = [&]() {
+            auto trackHas = [](const TrackModel& t) {
+                return !t.pluginSlots.empty() || !t.deviceGroups.empty() || t.drumRack.enabled;
+            };
+            if (trackHas(project_.master)) return true;
+            for (const auto& t : project_.tracks) if (trackHas(t)) return true;
+            for (const auto& r : project_.returns) if (trackHas(r)) return true;
+            return false;
+        };
+        if (projectDirty_ || hasAnyPlugins()) {
+            lastAutosaveMs_ = nowMs;
+            captureProjectPluginStates();
+            const auto appDir = std::filesystem::path(PluginHostManager::getAppDataDir().getFullPathName().toStdString());
+            ProjectSerializer::saveAutosave(project_, appDir / "autosave", currentProjectFolder_);
+        }
     }
 
     if (!audioEngine_.getTransport().isRecording()) return;
@@ -1130,6 +1151,32 @@ void MainWorkspaceComponent::timerCallback() {
                             }
                             if (cStart >= recStart - 1e-6 && cEnd <= recEnd + 1e-6) {
                                 cit = t.midiClips.erase(cit);
+                                continue;
+                            }
+                            if (cStart < recStart - 1e-6 && cEnd > recEnd + 1e-6) {
+                                // Recording falls strictly inside an existing clip: split into left + right halves
+                                MidiClip rightHalf = *cit;
+                                rightHalf.id = ProjectModel::generateId("mclip");
+                                rightHalf.startBeat = recEnd;
+                                rightHalf.lengthBeats = std::max(0.0625, cEnd - recEnd);
+                                const double trimAmt = recEnd - cStart;
+                                for (auto& n : rightHalf.notes) n.startBeat -= trimAmt;
+                                rightHalf.notes.erase(std::remove_if(rightHalf.notes.begin(), rightHalf.notes.end(),
+                                    [](const MidiNote& n) { return n.startBeat + n.lengthBeats <= 0.0; }),
+                                    rightHalf.notes.end());
+                                for (auto& n : rightHalf.notes) {
+                                    if (n.startBeat < 0.0) {
+                                        n.lengthBeats = std::max(0.0625, n.lengthBeats + n.startBeat);
+                                        n.startBeat = 0.0;
+                                    }
+                                }
+                                cit->lengthBeats = std::max(0.0625, recStart - cStart);
+                                cit->notes.erase(std::remove_if(cit->notes.begin(), cit->notes.end(),
+                                    [len = cit->lengthBeats](const MidiNote& n) { return n.startBeat >= len; }),
+                                    cit->notes.end());
+                                const size_t idx = static_cast<size_t>(std::distance(t.midiClips.begin(), cit));
+                                t.midiClips.push_back(std::move(rightHalf));
+                                cit = t.midiClips.begin() + static_cast<std::ptrdiff_t>(idx) + 1;
                                 continue;
                             }
                             if (cStart < recStart) {
@@ -1275,6 +1322,7 @@ void MainWorkspaceComponent::handleRecordToggled(bool recording) {
                 project_.bpm,
                 clipOffsetBeats);
 
+            const bool overdub = audioEngine_.getRecorder().isMidiOverdubEnabled();
             const auto before = ProjectStateSnapshot::capture(project_);
             bool anyAdded = false;
             for (const auto& take : completedTakes) {
@@ -1293,12 +1341,52 @@ void MainWorkspaceComponent::handleRecordToggled(bool recording) {
                     ac.warpMode = WarpMode::Complex;
                     ac.scaleAdherenceEnabled = trk->scaleAwarenessEnabled;
                     ac.colorHex = trk->colorHex;
+
+                    if (!overdub) {
+                        const double recStart = ac.startBeat;
+                        const double recEnd = recStart + ac.lengthBeats;
+                        std::vector<AudioClip> splitTails;
+                        for (auto cit = trk->audioClips.begin(); cit != trk->audioClips.end(); ) {
+                            const double cStart = cit->startBeat;
+                            const double cEnd = cStart + cit->lengthBeats;
+                            if (cEnd <= recStart + 1e-6 || cStart >= recEnd - 1e-6) {
+                                ++cit;
+                                continue;
+                            }
+                            if (cStart >= recStart - 1e-6 && cEnd <= recEnd + 1e-6) {
+                                cit = trk->audioClips.erase(cit);
+                                continue;
+                            }
+                            if (cStart < recStart - 1e-6 && cEnd > recEnd + 1e-6) {
+                                AudioClip rightHalf = *cit;
+                                rightHalf.id = ProjectModel::generateId("aclip");
+                                rightHalf.startBeat = recEnd;
+                                rightHalf.offsetBeats += (recEnd - cStart);
+                                rightHalf.lengthBeats = std::max(0.0625, cEnd - recEnd);
+                                cit->lengthBeats = std::max(0.0625, recStart - cStart);
+                                splitTails.push_back(std::move(rightHalf));
+                            } else if (cStart < recStart) {
+                                cit->lengthBeats = std::max(0.0625, recStart - cStart);
+                            } else {
+                                const double trimAmt = recEnd - cStart;
+                                cit->startBeat = recEnd;
+                                cit->offsetBeats += trimAmt;
+                                cit->lengthBeats = std::max(0.0625, cEnd - recEnd);
+                            }
+                            ++cit;
+                        }
+                        for (auto& tail : splitTails) {
+                            trk->audioClips.push_back(std::move(tail));
+                        }
+                    }
+
                     trk->audioClips.push_back(std::move(ac));
                     anyAdded = true;
                 }
             }
             if (anyAdded) {
                 pushUndoCheckpoint("Record Audio", before);
+                captureProjectPluginStates();
                 const auto appDir = std::filesystem::path(PluginHostManager::getAppDataDir().getFullPathName().toStdString());
                 ProjectSerializer::saveAutosave(project_, appDir / "autosave", currentProjectFolder_);
                 syncAllViews();
@@ -1310,6 +1398,7 @@ void MainWorkspaceComponent::handleRecordToggled(bool recording) {
 void MainWorkspaceComponent::newProject() {
     bottomDock_.getFxChain().closeAllNativePluginWindows();
     commandManager_.closeAllClipEditors();
+    audioEngine_.getPluginHost().clearAllSlotInstances();
     project_ = ProjectModel::createBlankProject();
     currentProjectFolder_.clear();
     project_.clearHistory();
@@ -1322,6 +1411,7 @@ void MainWorkspaceComponent::openProjectFolder(const std::filesystem::path& fold
     if (ProjectSerializer::loadProject(folder, loaded)) {
         bottomDock_.getFxChain().closeAllNativePluginWindows();
         commandManager_.closeAllClipEditors();
+        audioEngine_.getPluginHost().clearAllSlotInstances();
         currentProjectFolder_ = folder;
         audioEngine_.getAudioCache().setProjectFolder(folder);
         project_ = std::move(loaded);
@@ -1355,6 +1445,7 @@ void MainWorkspaceComponent::saveProjectDialog() {
             const auto res = fc.getResult();
             if (res.getFullPathName().isNotEmpty()) {
                 const auto folder = std::filesystem::path(res.getFullPathName().toStdString());
+                safeThis->captureProjectPluginStates();
                 if (ProjectSerializer::saveProject(safeThis->project_, folder)) {
                     safeThis->currentProjectFolder_ = folder;
                     safeThis->audioEngine_.getAudioCache().setProjectFolder(folder);
@@ -1436,6 +1527,29 @@ void MainWorkspaceComponent::instantiateProjectPlugins() {
     for (auto& t : project_.tracks) initTrackSlots(t);
     for (auto& r : project_.returns) initTrackSlots(r);
     initTrackSlots(project_.master);
+}
+
+void MainWorkspaceComponent::captureProjectPluginStates() {
+    auto captureSlot = [this](PluginSlotModel& slot) {
+        if (auto inst = audioEngine_.getPluginHost().getSlotInstance(slot.slotId)) {
+            slot.stateBase64 = PluginHostManager::savePluginStateBase64(*inst);
+        }
+    };
+    auto captureTrackSlots = [&](TrackModel& t) {
+        for (auto& slot : t.pluginSlots) captureSlot(slot);
+        for (auto& grp : t.deviceGroups) {
+            for (auto& child : grp.childDevices) captureSlot(child);
+        }
+        if (t.drumRack.enabled) {
+            for (auto& rfx : t.drumRack.rackFxSlots) captureSlot(rfx);
+            for (auto& dr : t.drumRack.slots) {
+                for (auto& fx : dr.fxSlots) captureSlot(fx);
+            }
+        }
+    };
+    for (auto& t : project_.tracks) captureTrackSlots(t);
+    for (auto& r : project_.returns) captureTrackSlots(r);
+    captureTrackSlots(project_.master);
 }
 
 void MainWorkspaceComponent::syncAllViews() {

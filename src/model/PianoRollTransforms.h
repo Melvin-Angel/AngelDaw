@@ -37,6 +37,15 @@ public:
                           const std::unordered_set<std::string>& selectedIds,
                           double stepBeats);
 
+    // Trap Hi-Hat Roll: subdivides selected notes into fast rolls (e.g. 1/32 or 1/24T)
+    // with musical velocity ramp (startVelScale -> endVelScale) and optional pitch drop.
+    static void generateTrapRoll(std::vector<MidiNote>& notes,
+                                 const std::unordered_set<std::string>& selectedIds,
+                                 int subdivisions = 4,
+                                 float startVelScale = 0.45f,
+                                 float endVelScale = 1.0f,
+                                 int pitchStepPerHit = 0);
+
     static void strumNotes(std::vector<MidiNote>& notes,
                            const std::unordered_set<std::string>& selectedIds,
                            double offsetPerVoiceBeats,

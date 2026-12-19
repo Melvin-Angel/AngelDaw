@@ -127,6 +127,7 @@ private:
     std::vector<std::unique_ptr<TrackCapture>> captures_;
     std::array<TrackCapture*, kMaxSimultaneousTracks> rtCaptures_{};
     std::atomic<int> rtCaptureCount_{0};
+    std::atomic<int> rtActiveCallbacks_{0};
 
     std::atomic<bool> audioRecording_{false};
     std::atomic<bool> midiOverdubEnabled_{false};

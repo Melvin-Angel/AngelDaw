@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../audio/AudioEngine.h"
+#include "AgentBridge.h"
 #include "../audio/ComputerMidiKeyboard.h"
 #include "../model/ProjectCommands.h"
 #include "../model/ProjectModel.h"
@@ -38,6 +39,7 @@ private:
     void timerCallback() override;
     void syncAllViews();
     void instantiateProjectPlugins();
+    void captureProjectPluginStates();
     void pushUndoCheckpoint(const std::string& actionName, const ProjectStateSnapshot& before);
     void handleRecordToggled(bool recording);
     void newProject();
@@ -53,6 +55,7 @@ private:
     AngelDawLookAndFeel lookAndFeel_;
     ProjectModel project_;
     AudioEngine audioEngine_;
+    std::unique_ptr<AgentBridge> agentBridge_;
     AngelDawCommandManager commandManager_;
 
     TransportBar transportBar_;

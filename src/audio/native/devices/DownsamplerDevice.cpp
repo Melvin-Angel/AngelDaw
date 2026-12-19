@@ -225,12 +225,13 @@ void DownsamplerDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
         float l = std::isfinite(rawL) ? rawL : 0.0f;
         float r = std::isfinite(rawR) ? rawR : 0.0f;
 
-        // Stereo-linked input envelope for auto-silence TPDF dither gate
+        // Stereo-linked input envelope for auto-silence gate & dither gate
         const float peakIn = std::max(std::abs(l), std::abs(r));
         const float envCoeff = (peakIn > ditherEnv_) ? ditherAtk : ditherRel;
         ditherEnv_ += envCoeff * (peakIn - ditherEnv_);
         const float envDb = 20.0f * std::log10(std::max(ditherEnv_, 1.0e-7f));
-        const float ditherGate = std::clamp((envDb + 78.0f) / 12.0f, 0.0f, 1.0f);
+        const float ditherGate = std::clamp((envDb + 60.0f) / 14.0f, 0.0f, 1.0f);
+        const float crushGate = std::clamp((envDb + 58.0f) / 12.0f, 0.0f, 1.0f);
 
         const float targetSr = std::clamp(sampleRateParam_->getNext(), 200.0f, 44100.0f);
         const float jitterFrac = std::clamp(jitterParam_->getNext() * 0.01f, 0.0f, 1.0f);
@@ -301,14 +302,18 @@ void DownsamplerDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
         if (bitDepth < 23.95f) {
             const float levels = std::pow(2.0f, bitDepth - 1.0f);
             const float invLevels = 1.0f / levels;
-            if (ditherOn && ditherGate > 1.0e-5f) {
-                const float tpdfL = 0.5f * (nextUniformSigned() - nextUniformSigned()) * invLevels * ditherGate;
-                const float tpdfR = 0.5f * (nextUniformSigned() - nextUniformSigned()) * invLevels * ditherGate;
-                outL += tpdfL;
-                outR += tpdfR;
+            // Only apply TPDF dither at >= 6 bits and capped in amplitude so low bit-depths
+            // never erupt into loud broadband white-noise static.
+            if (ditherOn && bitDepth >= 6.0f && ditherGate > 1.0e-5f) {
+                const float ditherScale = std::min(0.015f, 0.35f * invLevels) * ditherGate;
+                outL += (nextUniformSigned() - nextUniformSigned()) * ditherScale;
+                outR += (nextUniformSigned() - nextUniformSigned()) * ditherScale;
             }
-            outL = std::round(outL * levels) * invLevels;
-            outR = std::round(outR * levels) * invLevels;
+            const float qL = std::round(outL * levels) * invLevels;
+            const float qR = std::round(outR * levels) * invLevels;
+            // Smoothly fade quantization off during silence/tails to eliminate idle crackle
+            outL = outL + crushGate * (qL - outL);
+            outR = outR + crushGate * (qR - outR);
 
             // 15 Hz 1-pole DC blocker after bit-depth quantization
             const float dcOutL = outL - dcPrevInL_ + dcR * dcPrevOutL_;
@@ -322,9 +327,11 @@ void DownsamplerDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
             outR = dcOutR;
         }
 
-        // 3b. Reconstruction LPF when Pre-Filter is enabled (tames ultrasonic ZOH imaging)
-        if (preFilterOn && targetSr < 44050.0f) {
-            const float reconCut = std::clamp(0.45f * targetSr, 100.0f, static_cast<float>(hostSr * 0.45));
+        // 3b. Reconstruction LPF: tames harsh ultrasonic ZOH imaging while keeping musical crunch
+        if (targetSr < 44050.0f) {
+            const float reconCut = preFilterOn
+                ? std::clamp(0.45f * targetSr, 100.0f, static_cast<float>(hostSr * 0.45))
+                : std::clamp(std::max(0.65f * targetSr, 3800.0f), 1200.0f, std::min(15500.0f, static_cast<float>(hostSr * 0.44)));
             reconLpf_.setButterworth(hostSr, reconCut, false);
             reconLpf_.processStereo(outL, outR);
         }

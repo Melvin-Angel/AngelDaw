@@ -42,6 +42,22 @@ const char* SynthWavetableBank::getName(WavetableId id) noexcept {
         case WavetableId::MetallicFM:     return "Metallic FM";
         case WavetableId::WarmSub:        return "Warm Sub";
         case WavetableId::GrittyReese:    return "Gritty Reese";
+        case WavetableId::AcidSquelch:    return "Acid Squelch";
+        case WavetableId::BowedCello:     return "Bowed Cello";
+        case WavetableId::HarpPluck:      return "Harp Pluck";
+        case WavetableId::ChoirEnsemble:  return "Choir Ensemble";
+        case WavetableId::FmRhodes:       return "FM Rhodes";
+        case WavetableId::Clavinet:       return "Clavinet";
+        case WavetableId::BrassHorn:      return "Brass Horn";
+        case WavetableId::KalimbaTine:    return "Kalimba Tine";
+        case WavetableId::CrystalGlass:   return "Crystal Glass";
+        case WavetableId::SubGrowl:       return "Sub Growl";
+        case WavetableId::AcousticPluck:  return "Acoustic Pluck";
+        case WavetableId::SitarTwang:     return "Sitar Twang";
+        case WavetableId::PipeOrgan:      return "Pipe Organ";
+        case WavetableId::TapeSynth:      return "Tape Synth";
+        case WavetableId::VocalFormantEe: return "Vocal Formant Ee";
+        case WavetableId::MetallicGong:   return "Metallic Gong";
         default:                          return "Pure Sine";
     }
 }
@@ -170,6 +186,121 @@ float SynthWavetableBank::harmonicAmplitude(WavetableId id, int h) noexcept {
             return base * bite * std::exp(-0.0035f * hf);
         }
 
+        case WavetableId::AcidSquelch: {
+            const float resPeak = std::exp(-0.14f * (hf - 9.0f) * (hf - 9.0f));
+            return (0.55f / hf) + 0.95f * resPeak;
+        }
+
+        case WavetableId::BowedCello: {
+            const float body1 = std::exp(-0.35f * (hf - 2.0f) * (hf - 2.0f));
+            const float body2 = 0.65f * std::exp(-0.22f * (hf - 5.5f) * (hf - 5.5f));
+            const float bow = 0.35f * std::exp(-0.12f * (hf - 11.0f) * (hf - 11.0f));
+            return ((0.6f / hf) + 0.7f * (body1 + body2 + bow)) * std::exp(-0.012f * hf);
+        }
+
+        case WavetableId::HarpPluck: {
+            const float pluck = std::abs(std::sin(hf * 0.6283185f));
+            return (pluck / std::pow(hf, 0.88f)) * std::exp(-0.006f * hf);
+        }
+
+        case WavetableId::ChoirEnsemble: {
+            const float f1 = std::exp(-0.30f * (hf - 3.5f) * (hf - 3.5f));
+            const float f2 = 0.72f * std::exp(-0.20f * (hf - 10.5f) * (hf - 10.5f));
+            const float f3 = 0.40f * std::exp(-0.15f * (hf - 17.0f) * (hf - 17.0f));
+            return (0.22f / hf) + 0.80f * (f1 + f2 + f3);
+        }
+
+        case WavetableId::FmRhodes: {
+            if (h == 1) return 1.0f;
+            if (h == 2) return 0.30f;
+            if (h == 3) return 0.14f;
+            if (h == 13 || h == 14 || h == 15) return 0.24f;
+            if (h == 27 || h == 28) return 0.09f;
+            return 0.0f;
+        }
+
+        case WavetableId::Clavinet: {
+            const float pulse = std::abs(std::sin(hf * 0.392699f));
+            const float nasal = 1.0f + 0.6f * std::exp(-0.18f * (hf - 7.0f) * (hf - 7.0f));
+            return (pulse / std::pow(hf, 0.72f)) * nasal * std::exp(-0.005f * hf);
+        }
+
+        case WavetableId::BrassHorn: {
+            const float flare = std::exp(-0.16f * (hf - 6.0f) * (hf - 6.0f));
+            return ((0.45f / hf) + 0.90f * flare) * std::exp(-0.010f * hf);
+        }
+
+        case WavetableId::KalimbaTine: {
+            if (h == 1) return 1.0f;
+            if (h == 2) return 0.12f;
+            if (h == 6) return 0.44f;
+            if (h == 11) return 0.22f;
+            if (h == 17) return 0.09f;
+            return 0.0f;
+        }
+
+        case WavetableId::CrystalGlass: {
+            if (h == 1) return 0.65f;
+            if (h == 5) return 0.45f;
+            if (h == 7) return 0.38f;
+            if (h == 13) return 0.32f;
+            if (h == 19) return 0.24f;
+            if (h == 23) return 0.18f;
+            if (h == 29) return 0.12f;
+            return 0.0f;
+        }
+
+        case WavetableId::SubGrowl: {
+            if (h == 1) return 1.0f;
+            const float growl = std::exp(-0.10f * (hf - 12.0f) * (hf - 12.0f));
+            const float sub2 = (h == 2) ? 0.35f : 0.0f;
+            return sub2 + (0.35f / std::pow(hf, 0.9f)) + 0.85f * growl;
+        }
+
+        case WavetableId::AcousticPluck: {
+            const float body = (h <= 4) ? 1.15f : 0.90f;
+            const float comb = 0.75f + 0.25f * std::cos(hf * 1.1f);
+            return (body * comb / std::pow(hf, 1.08f)) * std::exp(-0.008f * hf);
+        }
+
+        case WavetableId::SitarTwang: {
+            const float buzz = std::exp(-0.06f * (hf - 16.0f) * (hf - 16.0f));
+            return (0.55f / std::pow(hf, 0.82f)) + 0.75f * buzz * (0.6f + 0.4f * std::sin(hf * 2.1f));
+        }
+
+        case WavetableId::PipeOrgan: {
+            if (h == 1) return 1.0f;
+            if (h == 2) return 0.75f;
+            if (h == 3) return 0.55f;
+            if (h == 4) return 0.60f;
+            if (h == 6) return 0.38f;
+            if (h == 8) return 0.42f;
+            if (h == 12) return 0.24f;
+            if (h == 16) return 0.20f;
+            return 0.0f;
+        }
+
+        case WavetableId::TapeSynth: {
+            const float evenBoost = (h % 2 == 0) ? 0.85f : 1.0f;
+            return (evenBoost / std::pow(hf, 0.96f)) * std::exp(-0.018f * hf);
+        }
+
+        case WavetableId::VocalFormantEe: {
+            const float f1 = std::exp(-0.45f * (hf - 2.3f) * (hf - 2.3f));
+            const float f2 = 0.88f * std::exp(-0.18f * (hf - 14.5f) * (hf - 14.5f));
+            const float f3 = 0.45f * std::exp(-0.16f * (hf - 20.0f) * (hf - 20.0f));
+            return (0.14f / hf) + 0.85f * (f1 + f2 + f3);
+        }
+
+        case WavetableId::MetallicGong: {
+            if (h == 1) return 0.55f;
+            if (h <= 36) {
+                const float cluster = 0.5f + 0.5f * std::sin(hf * 3.7f);
+                return (0.48f / std::pow(hf, 0.55f)) * cluster * std::exp(-0.012f * hf);
+            }
+            return 0.0f;
+        }
+
         default:
             return (h == 1) ? 1.0f : 0.0f;
     }
@@ -255,6 +386,27 @@ float SynthWavetableBank::sampleMorphed(WavetableId idA, WavetableId idB, float 
     if (m >= 0.999f) {
         return sample(idB, phase01, freqHz, sampleRate);
     }
+
+    // Multi-frame wavetable scanning: scan smoothly from idA -> intermediate harmonic frame -> idB
+    // so sweeping Morph / WT Pos with LFOs or Macros produces true evolving wavetable timbres.
+    const int idxA = static_cast<int>(idA);
+    const int idxB = static_cast<int>(idB);
+    const int dist = std::abs(idxB - idxA);
+    if (dist >= 2) {
+        const auto midId = static_cast<WavetableId>((idxA + idxB) / 2);
+        if (m < 0.5f) {
+            const float t = m * 2.0f;
+            const float a = sample(idA, phase01, freqHz, sampleRate);
+            const float mid = sample(midId, phase01, freqHz, sampleRate);
+            return a + t * (mid - a);
+        } else {
+            const float t = (m - 0.5f) * 2.0f;
+            const float mid = sample(midId, phase01, freqHz, sampleRate);
+            const float b = sample(idB, phase01, freqHz, sampleRate);
+            return mid + t * (b - mid);
+        }
+    }
+
     const float a = sample(idA, phase01, freqHz, sampleRate);
     const float b = sample(idB, phase01, freqHz, sampleRate);
     return a + m * (b - a);

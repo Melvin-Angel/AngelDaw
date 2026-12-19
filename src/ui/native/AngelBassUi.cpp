@@ -81,10 +81,24 @@ AngelBassPopOutView::AngelBassPopOutView(std::shared_ptr<AngelBassDevice> device
 
     mutateBtn_.setColour(juce::TextButton::buttonColourId, Palette::accentAmber.withAlpha(0.24f));
     mutateBtn_.setColour(juce::TextButton::textColourOffId, Palette::accentAmber);
+    mutateBtn_.setTooltip("Subtle +/-14% musical variation of current bass");
     mutateBtn_.onClick = [this]() {
         if (device_) device_->mutatePreset(0);
     };
     addAndMakeVisible(mutateBtn_);
+
+    inspireBtn_.setColour(juce::TextButton::buttonColourId, Palette::accentTeal.withAlpha(0.24f));
+    inspireBtn_.setColour(juce::TextButton::textColourOffId, Palette::accentTeal);
+    inspireBtn_.setTooltip("Generate a brand-new 808, Log Drum, Sub, Reese, or Neuro Bass in one click");
+    inspireBtn_.onClick = [this]() {
+        if (device_) {
+            const std::string name = device_->inspirePreset(0);
+            activePresetLabel_.setText(name, juce::dontSendNotification);
+            presetDescLabel_.setText("Generated fresh bass — tweak dials or click Mutate to refine", juce::dontSendNotification);
+            repaint();
+        }
+    };
+    addAndMakeVisible(inspireBtn_);
 
     presetList_.setModel(this);
     presetList_.setRowHeight(24);
@@ -295,11 +309,13 @@ void AngelBassPopOutView::resized() {
 
     prevPresetBtn_.setBounds(topBar.removeFromLeft(28));
     topBar.removeFromLeft(4);
-    activePresetLabel_.setBounds(topBar.removeFromLeft(185));
+    activePresetLabel_.setBounds(topBar.removeFromLeft(155));
     topBar.removeFromLeft(4);
     nextPresetBtn_.setBounds(topBar.removeFromLeft(28));
-    topBar.removeFromLeft(8);
-    mutateBtn_.setBounds(topBar.removeFromRight(72));
+    topBar.removeFromLeft(6);
+    inspireBtn_.setBounds(topBar.removeFromRight(66));
+    topBar.removeFromRight(5);
+    mutateBtn_.setBounds(topBar.removeFromRight(62));
 
     auto body = b.reduced(8);
     auto leftPane = body.removeFromLeft(230);

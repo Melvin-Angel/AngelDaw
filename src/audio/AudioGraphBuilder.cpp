@@ -178,6 +178,35 @@ std::shared_ptr<AudioGraphSnapshot> AudioGraphBuilder::buildSnapshot(
         node->utility.prepare(snapshot->sampleRate, snapshot->maxBlockSize);
         node->utility.setParameters(t.utility);
 
+        // Phase 5+: Configure pre-allocated LR4 3-band crossover when a track has a MultibandSplit rack
+        for (const auto& grp : t.deviceGroups) {
+            if (grp.bypassed || grp.routingMode != DeviceGroupRoutingMode::MultibandSplit) continue;
+            node->multibandSplitEnabled = true;
+            node->mbLowMidHz = grp.lowMidSplitHz;
+            node->mbMidHighHz = grp.midHighSplitHz;
+            auto bandGain = [](const std::vector<ParallelChainModel>& chains, size_t idx) -> float {
+                if (idx >= chains.size()) return 1.0f;
+                const auto& c = chains[idx];
+                if (c.mute) return 0.0f;
+                return std::pow(10.0f, c.gainDb / 20.0f);
+            };
+            bool anyChainSolo = false;
+            for (const auto& c : grp.parallelChains) if (c.solo) anyChainSolo = true;
+            auto effBandGain = [&](size_t idx) -> float {
+                if (idx >= grp.parallelChains.size()) return anyChainSolo ? 0.0f : 1.0f;
+                if (anyChainSolo && !grp.parallelChains[idx].solo) return 0.0f;
+                return bandGain(grp.parallelChains, idx);
+            };
+            node->mbLowGain = effBandGain(0);
+            node->mbMidGain = effBandGain(1);
+            node->mbHighGain = effBandGain(2);
+            node->parallelRackDsp.prepare(snapshot->sampleRate, std::max(1024, snapshot->maxBlockSize * 4));
+            node->mbLowBuf.setSize(2, snapshot->maxBlockSize, false, true, false);
+            node->mbMidBuf.setSize(2, snapshot->maxBlockSize, false, true, false);
+            node->mbHighBuf.setSize(2, snapshot->maxBlockSize, false, true, false);
+            break;
+        }
+
         node->fallbackSynth.prepare(snapshot->sampleRate);
         node->fallbackSynth.setVoiceType(FallbackSynth::inferVoiceType(t.name));
 
@@ -433,6 +462,36 @@ std::shared_ptr<AudioGraphSnapshot> AudioGraphBuilder::buildSnapshot(
                 });
             }
             node->paramAutomations.push_back(std::move(rpa));
+        }
+
+        // Populate Bitwig-style real-time modulators from DeviceGroup macros
+        for (const auto& grp : t.deviceGroups) {
+            if (grp.bypassed) continue;
+            for (const auto& mk : grp.macros) {
+                if (mk.modSource == ModulatorSource::Manual || std::abs(mk.modDepth) < 1e-4f) continue;
+                for (const auto& mp : mk.mappings) {
+                    int targetSlotIdx = -1;
+                    for (size_t pi = 0; pi < flatSlots.size(); ++pi) {
+                        if (flatSlots[pi].slot->slotId == mp.targetDeviceId) {
+                            targetSlotIdx = static_cast<int>(pi);
+                            break;
+                        }
+                    }
+                    if (targetSlotIdx < 0) continue;
+                    RuntimeModulator rm;
+                    rm.source = mk.modSource;
+                    rm.tempoSync = mk.modTempoSync;
+                    rm.rateHz = std::clamp(mk.modRateHz, 0.02f, 40.0f);
+                    rm.syncBeats = std::clamp(mk.modSyncBeats, 0.0625f, 32.0f);
+                    rm.depth = std::clamp(mk.modDepth, -1.0f, 1.0f);
+                    rm.baseValue = std::clamp(mk.normalizedValue, 0.0f, 1.0f);
+                    rm.targetSlotIndex = targetSlotIdx;
+                    rm.paramIndex = mp.paramIndex;
+                    rm.minNormalized = mp.minNormalized;
+                    rm.maxNormalized = mp.maxNormalized;
+                    node->modulators.push_back(rm);
+                }
+            }
         }
 
         if ((t.type == TrackType::Audio || t.type == TrackType::Midi) && t.solo) {
@@ -777,6 +836,39 @@ void AudioGraphBuilder::renderBlock(AudioGraphSnapshot& snapshot,
     for (const int idx : snapshot.evalOrder) {
         auto& node = *snapshot.nodes[static_cast<size_t>(idx)];
 
+        // Evaluate Bitwig-style real-time LFO & Envelope Follower modulators
+        if (!node.modulators.empty()) {
+            const double sr = std::max(8000.0, snapshot.sampleRate);
+            const double blockSec = static_cast<double>(n) / sr;
+            const double bpm = std::max(20.0, snapshot.bpm);
+            const float blockPeak = (node.buffer.getNumChannels() > 0 && n > 0)
+                ? node.buffer.getMagnitude(0, 0, n)
+                : 0.0f;
+
+            for (auto& rm : node.modulators) {
+                if (rm.targetSlotIndex < 0 || rm.targetSlotIndex >= static_cast<int>(node.plugins.size())) continue;
+                auto& plug = node.plugins[static_cast<size_t>(rm.targetSlotIndex)];
+                if (!plug || !plug->instance) continue;
+
+                const double freqHz = rm.tempoSync
+                    ? (bpm / 60.0) / static_cast<double>(std::max(0.0625f, rm.syncBeats))
+                    : static_cast<double>(rm.rateHz);
+                rm.phase += freqHz * blockSec;
+                rm.envState += (blockPeak > rm.envState ? 0.35f : 0.08f) * (blockPeak - rm.envState);
+
+                const float sig = evaluateModulatorSignal(rm.source, static_cast<float>(rm.phase), rm.envState);
+                const float modMacro = std::clamp(rm.baseValue + 0.5f * rm.depth * sig, 0.0f, 1.0f);
+                const float mapped = std::clamp(rm.minNormalized + modMacro * (rm.maxNormalized - rm.minNormalized), 0.0f, 1.0f);
+
+                const auto& params = plug->instance->getParameters();
+                if (rm.paramIndex >= 0 && rm.paramIndex < params.size()) {
+                    if (auto* param = params[rm.paramIndex]) {
+                        param->setValue(mapped);
+                    }
+                }
+            }
+        }
+
         // Evaluate extended automation lanes (PluginParam, UtilityParam, SendLevel)
         if (isPlaying && !node.paramAutomations.empty()) {
             for (const auto& pa : node.paramAutomations) {
@@ -951,6 +1043,22 @@ void AudioGraphBuilder::renderBlock(AudioGraphSnapshot& snapshot,
             }
 
             // 3. Built-in end-of-chain Utility
+            if (node.multibandSplitEnabled && node.mbLowBuf.getNumSamples() >= n) {
+                node.parallelRackDsp.split3Band(
+                    node.buffer, node.mbLowBuf, node.mbMidBuf, node.mbHighBuf,
+                    node.mbLowMidHz, node.mbMidHighHz);
+                const int chs = std::min(2, node.buffer.getNumChannels());
+                for (int ch = 0; ch < chs; ++ch) {
+                    float* dst = node.buffer.getWritePointer(ch);
+                    const float* lo = node.mbLowBuf.getReadPointer(ch);
+                    const float* mi = node.mbMidBuf.getReadPointer(ch);
+                    const float* hi = node.mbHighBuf.getReadPointer(ch);
+                    for (int i = 0; i < n; ++i) {
+                        const float s = lo[i] * node.mbLowGain + mi[i] * node.mbMidGain + hi[i] * node.mbHighGain;
+                        dst[i] = std::isfinite(s) ? s : 0.0f;
+                    }
+                }
+            }
             node.utility.processBlock(node.buffer, n);
 
             // 3b. Sanitize per-track output for NaN/Inf before sends, metering & bus summing

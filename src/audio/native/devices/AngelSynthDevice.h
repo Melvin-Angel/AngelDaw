@@ -2,6 +2,8 @@
 
 #include "../NativeDeviceBase.h"
 #include "../synths/SynthDspModules.h"
+#include "../synths/SynthArpeggiator.h"
+#include "../synths/SynthModMatrix.h"
 #include "../synths/SynthPresetTypes.h"
 #include "../synths/SynthWavetableBank.h"
 #include "AngelSynthPresets.h"
@@ -41,6 +43,14 @@ public:
      */
     void mutatePreset(uint32_t seed = 0);
 
+    /**
+     * Full smart musical randomizer: picks a curated sound archetype (Pluck, Pad, Keys,
+     * Lead, Choir, World/Acoustic, Bass/Stab, Experimental FM), selects complementary
+     * wavetables from all 32 tables, and builds a fresh playable patch in one click.
+     * Returns a short display label describing the generated sound.
+     */
+    std::string inspirePreset(uint32_t seed = 0);
+
     // Lock-free UI audition
     void triggerPreviewNote(int midiNote, float velocity = 0.85f) noexcept;
     void releasePreviewNote(int midiNote) noexcept;
@@ -48,6 +58,11 @@ public:
     int getActiveVoiceCount() const noexcept {
         return activeVoices_.load(std::memory_order_relaxed);
     }
+
+    SynthModMatrix& getModMatrix() noexcept { return modMatrix_; }
+    SynthMseg& getMseg() noexcept { return mseg_; }
+    SynthArpeggiator& getArpeggiator() noexcept { return arp_; }
+    UserWavetableSlot& getUserWavetable() noexcept { return userWavetable_; }
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
@@ -98,12 +113,18 @@ private:
     void flushPreviewQueue() noexcept;
 
     std::array<Voice, kMaxVoices> voices_{};
+    std::array<int, 16> monoHeldNotes_{};
+    int monoHeldCount_ = 0;
     uint64_t voiceAgeCounter_ = 0;
     float pitchBendSemis_ = 0.0f;
     double lastMonoFreqHz_ = 0.0;
     bool sustainPedal_ = false;
 
     SynthMasterFx masterFx_;
+    SynthModMatrix modMatrix_;
+    SynthMseg mseg_;
+    SynthArpeggiator arp_;
+    UserWavetableSlot userWavetable_;
 
     // Lock-free preview FIFO (UI -> audio thread)
     static constexpr int kPreviewQueueSize = 32;

@@ -10,7 +10,18 @@ void TransportEngine::setSampleRate(double sr) noexcept {
 }
 
 void TransportEngine::setBpm(double bpm) noexcept {
-    bpm_.store(std::clamp(bpm, 20.0, 999.0), std::memory_order_relaxed);
+    const double clamped = std::clamp(bpm, 20.0, 999.0);
+    const double oldBpm = bpm_.exchange(clamped, std::memory_order_acq_rel);
+    if (oldBpm > 0.0 && std::abs(oldBpm - clamped) > 1e-6) {
+        // Preserve musical beat position when tempo changes
+        const double scale = oldBpm / clamped;
+        const int64_t curSample = playheadSample_.load(std::memory_order_acquire);
+        const int64_t newSample = std::max<int64_t>(0, static_cast<int64_t>(std::llround(static_cast<double>(curSample) * scale)));
+        playheadSample_.store(newSample, std::memory_order_release);
+        const int64_t curStart = lastPlayStartSample_.load(std::memory_order_acquire);
+        const int64_t newStart = std::max<int64_t>(0, static_cast<int64_t>(std::llround(static_cast<double>(curStart) * scale)));
+        lastPlayStartSample_.store(newStart, std::memory_order_release);
+    }
 }
 
 void TransportEngine::setLoopRegion(double startBeat, double lengthBeats, bool enabled) noexcept {
@@ -95,6 +106,7 @@ void TransportEngine::advancePlayhead(int numSamples) noexcept {
         if (loopEnd > loopStart && prevPos < loopEnd && pos >= loopEnd) {
             pos = loopStart + ((pos - loopStart) % (loopEnd - loopStart));
             loopWrapCount_.fetch_add(1, std::memory_order_release);
+            allNotesOffEpoch_.fetch_add(1, std::memory_order_release);
         }
     }
     playheadSample_.store(pos, std::memory_order_release);

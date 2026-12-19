@@ -224,6 +224,50 @@ juce::AudioProcessorValueTreeState::ParameterLayout QuickSamplerDevice::createPa
         juce::ParameterID{"vel_to_filter", 1}, "Vel -> Filt",
         juce::NormalisableRange<float>(-100.0f, 100.0f, 1.0f), 0.0f,
         juce::AudioParameterFloatAttributes().withLabel("%")));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"vel_to_start", 1}, "Vel -> Start",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 1.0f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel("%")));
+
+    // Warp / Time-Stretch
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{"warp_mode", 1}, "Warp Mode",
+        juce::StringArray{"Repitch", "Warp Beats", "Warp Complex"}, 0));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"source_bpm", 1}, "Source BPM",
+        juce::NormalisableRange<float>(40.0f, 240.0f, 0.1f), 120.0f));
+
+    // LFO 2
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{"lfo2_target", 1}, "LFO 2 Target",
+        juce::StringArray{"None", "Pitch", "Filter", "Volume", "Pan"}, 0));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{"lfo2_shape", 1}, "LFO 2 Shape",
+        juce::StringArray{"Sine", "Tri", "Saw", "Square", "S&H"}, 0));
+    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{"lfo2_sync", 1}, "LFO 2 Sync", false));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"lfo2_rate", 1}, "LFO 2 Rate",
+        juce::NormalisableRange<float>(0.05f, 20.0f, 0.01f, 0.4f), 0.7f,
+        juce::AudioParameterFloatAttributes().withLabel("Hz")));
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{"lfo2_rate_sync", 1}, "LFO 2 Sync Rate",
+        juce::StringArray{"1/16", "1/8", "1/4", "1/2", "1/1", "2/1", "1/8T", "1/4T", "1/8D", "1/4D"}, 3));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"lfo2_depth", 1}, "LFO 2 Depth",
+        juce::NormalisableRange<float>(0.0f, 100.0f, 0.5f), 0.0f,
+        juce::AudioParameterFloatAttributes().withLabel("%")));
+
+    // Built-in compact FX strip
+    auto pctRangeFx = juce::NormalisableRange<float>(0.0f, 100.0f, 0.5f);
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"fx_chorus", 1}, "Chorus", pctRangeFx, 0.0f));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"fx_delay", 1}, "Delay", pctRangeFx, 0.0f));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"fx_reverb", 1}, "Reverb", pctRangeFx, 0.0f));
+    layout.add(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{"fx_lofi", 1}, "Bitcrush", pctRangeFx, 0.0f));
 
     return layout;
 }
@@ -362,7 +406,7 @@ void QuickSamplerDevice::setSliceMarkersNorm(const std::vector<float>& markers) 
     activeSliceSlot_.store(next, std::memory_order_release);
 }
 
-void QuickSamplerDevice::reslice(int sliceMethod, float sensitivityOrCount) {
+void QuickSamplerDevice::reslice(int sliceMethod, float sensitivityOrCount, double bpm) {
     auto asset = getSampleAsset();
     if (!asset || !asset->isValid() || asset->getNumSamples() <= 0) {
         setSliceMarkersNorm({ 0.0f });
@@ -374,7 +418,7 @@ void QuickSamplerDevice::reslice(int sliceMethod, float sensitivityOrCount) {
 
     if (sliceMethod == static_cast<int>(SliceMethod::Transient)) {
         const float sens = std::clamp(sensitivityOrCount, 0.0f, 100.0f) * 0.01f;
-        const int maxKeep = std::max(1, static_cast<int>(std::round(2.0f + sens * 30.0f)));
+        const int maxKeep = std::max(1, static_cast<int>(std::round(2.0f + sens * static_cast<float>(kMaxSlices - 2))));
         markers.push_back(0.0f);
         for (int s : asset->transientSamples) {
             const float norm = static_cast<float>(s) / static_cast<float>(n);
@@ -383,8 +427,30 @@ void QuickSamplerDevice::reslice(int sliceMethod, float sensitivityOrCount) {
             }
             if (static_cast<int>(markers.size()) >= maxKeep) break;
         }
-    } else if (sliceMethod == static_cast<int>(SliceMethod::Beat) ||
-               sliceMethod == static_cast<int>(SliceMethod::Region)) {
+    } else if (sliceMethod == static_cast<int>(SliceMethod::Beat)) {
+        // True BPM/beat-grid slicing using project BPM and sample duration
+        const double useBpm = (bpm > 20.0) ? bpm : lastBpm_.load(std::memory_order_relaxed);
+        const double durationSec = static_cast<double>(n) / std::max(8000.0, asset->sampleRate);
+        const double secPerBeat = 60.0 / std::clamp(useBpm, 20.0, 300.0);
+        const int subdiv = std::clamp(static_cast<int>(std::lround(sensitivityOrCount)), 1, kMaxSlices);
+        // Map slice_count (2..64) to beat subdivision density while staying anchored to BPM grid
+        double stepBeats = 1.0;
+        if (subdiv <= 4) stepBeats = 2.0;
+        else if (subdiv <= 8) stepBeats = 1.0;
+        else if (subdiv <= 16) stepBeats = 0.5;
+        else if (subdiv <= 32) stepBeats = 0.25;
+        else stepBeats = 0.125;
+
+        const double stepSec = std::max(0.02, stepBeats * secPerBeat);
+        const int maxBeats = std::min(kMaxSlices, std::max(1, static_cast<int>(std::ceil(durationSec / stepSec))));
+        for (int i = 0; i < maxBeats; ++i) {
+            const float norm = static_cast<float>((static_cast<double>(i) * stepSec) / durationSec);
+            if (norm < 0.995f) {
+                markers.push_back(norm);
+            }
+        }
+        if (markers.empty()) markers.push_back(0.0f);
+    } else if (sliceMethod == static_cast<int>(SliceMethod::Region)) {
         const int count = std::clamp(static_cast<int>(std::lround(sensitivityOrCount)), 2, kMaxSlices);
         for (int i = 0; i < count; ++i) {
             markers.push_back(static_cast<float>(i) / static_cast<float>(count));
@@ -412,6 +478,24 @@ std::vector<QuickSamplerDevice::SliceDefinition> QuickSamplerDevice::getSliceDef
     return defs;
 }
 
+QuickSamplerDevice::SliceOverride QuickSamplerDevice::getSliceOverride(int sliceIndex) const {
+    const int clamped = std::clamp(sliceIndex, 0, kMaxSlices - 1);
+    const int idx = activeSliceSlot_.load(std::memory_order_acquire);
+    return sliceOverrideSlots_[static_cast<size_t>(idx)][static_cast<size_t>(clamped)];
+}
+
+void QuickSamplerDevice::setSliceOverride(int sliceIndex, const SliceOverride& ov) {
+    const int clamped = std::clamp(sliceIndex, 0, kMaxSlices - 1);
+    std::lock_guard<std::mutex> lock(sliceWriteMutex_);
+    const int cur = activeSliceSlot_.load(std::memory_order_relaxed);
+    const int next = 1 - cur;
+    sliceSlots_[static_cast<size_t>(next)] = sliceSlots_[static_cast<size_t>(cur)];
+    sliceCounts_[static_cast<size_t>(next)] = sliceCounts_[static_cast<size_t>(cur)];
+    sliceOverrideSlots_[static_cast<size_t>(next)] = sliceOverrideSlots_[static_cast<size_t>(cur)];
+    sliceOverrideSlots_[static_cast<size_t>(next)][static_cast<size_t>(clamped)] = ov;
+    activeSliceSlot_.store(next, std::memory_order_release);
+}
+
 // =============================================================================
 // UI Audition (lock-free ring queue)
 // =============================================================================
@@ -434,13 +518,15 @@ void QuickSamplerDevice::releasePreviewNote(int midiNote) noexcept {
 // =============================================================================
 // DSP Lifecycle & Rendering
 // =============================================================================
-void QuickSamplerDevice::prepareNative(double sampleRate, int /*maxBlockSize*/) {
+void QuickSamplerDevice::prepareNative(double sampleRate, int maxBlockSize) {
     voiceCore_.prepare(sampleRate);
+    masterFx_.prepare(sampleRate, maxBlockSize);
     pitchBendSemitones_ = 0.0f;
 }
 
 void QuickSamplerDevice::resetNative() {
     voiceCore_.reset();
+    masterFx_.reset();
     pitchBendSemitones_ = 0.0f;
 }
 
@@ -502,8 +588,12 @@ SamplerVoiceParams QuickSamplerDevice::buildVoiceParams(const SampleAsset* asset
     p.filtReleaseMs = getParamValue("filt_release", 150.0f);
     p.filtEnvAmt = getParamValue("filt_env_amt", 0.0f) * 0.01f;
 
-    p.pitchEnvAmtSt = (modeInt == 1) ? getParamValue("pitch_env_amt", 0.0f) : 0.0f;
+    p.pitchEnvAmtSt = getParamValue("pitch_env_amt", 0.0f);
     p.pitchEnvDecayMs = getParamValue("pitch_env_decay", 45.0f);
+
+    p.warpMode = static_cast<SamplerVoiceParams::WarpMode>(
+        std::clamp(static_cast<int>(std::lround(getParamValue("warp_mode", 0.0f))), 0, 2));
+    p.sourceBpm = std::clamp(getParamValue("source_bpm", 120.0f), 40.0f, 240.0f);
 
     p.lfoTarget = static_cast<SamplerVoiceParams::LfoTarget>(
         static_cast<int>(std::lround(getParamValue("lfo_target", 0.0f))));
@@ -514,8 +604,18 @@ SamplerVoiceParams QuickSamplerDevice::buildVoiceParams(const SampleAsset* asset
     p.lfoBeats = syncChoiceToBeats(static_cast<int>(std::lround(getParamValue("lfo_rate_sync", 2.0f))));
     p.lfoDepth = getParamValue("lfo_depth", 0.0f) * 0.01f;
 
+    p.lfo2Target = static_cast<SamplerVoiceParams::LfoTarget>(
+        static_cast<int>(std::lround(getParamValue("lfo2_target", 0.0f))));
+    p.lfo2Shape = static_cast<SamplerVoiceParams::LfoShape>(
+        static_cast<int>(std::lround(getParamValue("lfo2_shape", 0.0f))));
+    p.lfo2Sync = getParamValue("lfo2_sync", 0.0f) > 0.5f;
+    p.lfo2RateHz = getParamValue("lfo2_rate", 0.7f);
+    p.lfo2Beats = syncChoiceToBeats(static_cast<int>(std::lround(getParamValue("lfo2_rate_sync", 3.0f))));
+    p.lfo2Depth = getParamValue("lfo2_depth", 0.0f) * 0.01f;
+
     p.velToVol = getParamValue("vel_to_vol", 80.0f) * 0.01f;
     p.velToFilter = getParamValue("vel_to_filter", 0.0f) * 0.01f;
+    p.velToStart = getParamValue("vel_to_start", 0.0f) * 0.01f;
 
     p.gainLinear = std::pow(10.0f, getParamValue("gain", 0.0f) / 20.0f);
     p.pan = getParamValue("pan", 0.0f);
@@ -570,7 +670,17 @@ void QuickSamplerDevice::triggerNoteForMode(int midiNote,
     p.startSample = std::clamp(static_cast<int>(sNorm * static_cast<float>(n)), 0, std::max(0, n - 1));
     p.endSample = std::clamp(static_cast<int>(eNorm * static_cast<float>(n)), p.startSample + 1, n);
 
-    const int choke = (playMode == SlicePlayMode::Poly) ? 0 : 1;
+    const auto& ov = sliceOverrideSlots_[static_cast<size_t>(activeSliceSlot_.load(std::memory_order_acquire))][static_cast<size_t>(sliceIdx)];
+    p.gainLinear *= std::pow(10.0f, ov.gainDb / 20.0f);
+    p.pan = std::clamp(p.pan + ov.pan, -1.0f, 1.0f);
+    p.reverse = p.reverse != ov.reverse;
+    p.filterCutoffHz = std::clamp(p.filterCutoffHz * std::pow(2.0f, ov.filterCutoffOffsetOct), 20.0f, 20000.0f);
+    if (std::abs(ov.pitchSemis) > 0.001f) {
+        p.fixedPitch = false;
+        p.transposeSemitones = std::clamp(p.transposeSemitones + static_cast<int>(std::lround(ov.pitchSemis)), -48, 48);
+    }
+
+    const int choke = (playMode == SlicePlayMode::Poly) ? 0 : ov.chokeGroup;
     voiceCore_.noteOn(asset, midiNote, velocity, p, choke, false, 0.0f);
 }
 
@@ -578,6 +688,9 @@ void QuickSamplerDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
                                               juce::MidiBuffer& midiMessages,
                                               const MusicalContext& ctx) {
     buffer.clear();
+    if (ctx.bpm > 20.0) {
+        lastBpm_.store(ctx.bpm, std::memory_order_relaxed);
+    }
 
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0) return;
@@ -629,6 +742,14 @@ void QuickSamplerDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
 
     if (cursor < numSamples) {
         voiceCore_.renderBlock(buffer, cursor, numSamples - cursor, params, ctx);
+    }
+
+    const float fxChorus = getParamValue("fx_chorus", 0.0f) * 0.01f;
+    const float fxDelay  = getParamValue("fx_delay", 0.0f) * 0.01f;
+    const float fxReverb = getParamValue("fx_reverb", 0.0f) * 0.01f;
+    const float fxLofi   = getParamValue("fx_lofi", 0.0f) * 0.01f;
+    if (fxChorus > 0.001f || fxDelay > 0.001f || fxReverb > 0.001f || fxLofi > 0.001f) {
+        masterFx_.processBlock(buffer, fxChorus, fxDelay, fxReverb, 0.0f, ctx.bpm > 20.0 ? ctx.bpm : 120.0, 0.0f, fxLofi);
     }
 }
 

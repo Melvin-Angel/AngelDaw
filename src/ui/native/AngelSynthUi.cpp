@@ -75,6 +75,7 @@ AngelSynthPopOutView::AngelSynthPopOutView(std::shared_ptr<AngelSynthDevice> dev
 
     mutateBtn_.setColour(juce::TextButton::buttonColourId, Palette::accentAmber.withAlpha(0.22f));
     mutateBtn_.setColour(juce::TextButton::textColourOffId, Palette::accentAmber);
+    mutateBtn_.setTooltip("Subtle +/-15% musical variation of current sound");
     mutateBtn_.onClick = [this]() {
         if (device_) {
             device_->mutatePreset(0);
@@ -82,6 +83,19 @@ AngelSynthPopOutView::AngelSynthPopOutView(std::shared_ptr<AngelSynthDevice> dev
         }
     };
     addAndMakeVisible(mutateBtn_);
+
+    inspireBtn_.setColour(juce::TextButton::buttonColourId, Palette::accentTeal.withAlpha(0.24f));
+    inspireBtn_.setColour(juce::TextButton::textColourOffId, Palette::accentTeal);
+    inspireBtn_.setTooltip("Generate a brand-new playable sound across 8 archetypes & 32 wavetables");
+    inspireBtn_.onClick = [this]() {
+        if (device_) {
+            const std::string name = device_->inspirePreset(0);
+            activePresetLabel_.setText(name, juce::dontSendNotification);
+            presetDescLabel_.setText("Generated fresh patch — tweak macros or click Mutate to refine", juce::dontSendNotification);
+            repaint();
+        }
+    };
+    addAndMakeVisible(inspireBtn_);
     addAndMakeVisible(monoToggle_);
     addAndMakeVisible(masterGainKnob_);
 
@@ -427,14 +441,16 @@ void AngelSynthPopOutView::resized() {
 
     prevPresetBtn_.setBounds(topBar.removeFromLeft(28));
     topBar.removeFromLeft(4);
-    activePresetLabel_.setBounds(topBar.removeFromLeft(220));
+    activePresetLabel_.setBounds(topBar.removeFromLeft(190));
     topBar.removeFromLeft(4);
     nextPresetBtn_.setBounds(topBar.removeFromLeft(28));
-    topBar.removeFromLeft(12);
-
-    mutateBtn_.setBounds(topBar.removeFromLeft(76));
     topBar.removeFromLeft(8);
-    monoToggle_.setBounds(topBar.removeFromLeft(64));
+
+    mutateBtn_.setBounds(topBar.removeFromLeft(64));
+    topBar.removeFromLeft(6);
+    inspireBtn_.setBounds(topBar.removeFromLeft(68));
+    topBar.removeFromLeft(8);
+    monoToggle_.setBounds(topBar.removeFromLeft(60));
     masterGainKnob_.setBounds(topBar.removeFromRight(66));
 
     if (viewMode_ == ViewMode::Perform) {

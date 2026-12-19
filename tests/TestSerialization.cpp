@@ -9,6 +9,8 @@
 
 using namespace angeldaw;
 
+#define REQUIRE(cond) do { if (!(cond)) { std::cerr << "FAIL line " << __LINE__ << ": " << #cond << "\n"; return 1; } } while (0)
+
 int main() {
     const auto tmpDir = std::filesystem::temp_directory_path() / "angeldaw_test_bundle";
     std::error_code ec;
@@ -180,6 +182,47 @@ int main() {
             }
         }
         if (!foundRecent) return 1;
+
+        // Phase 1: MacroKnobModel modulator fields round-trip in BOTH project.angeldaw.json & .angeldawrack.json
+        DeviceGroupModel modGroup;
+        modGroup.id = "grp_mod_rt";
+        modGroup.name = "Modulated Rack";
+        modGroup.visibleMacroCount = 4;
+        modGroup.ensureDefaultMacros();
+        modGroup.macros[0].modSource = ModulatorSource::LfoTriangle;
+        modGroup.macros[0].modTempoSync = false;
+        modGroup.macros[0].modRateHz = 3.75f;
+        modGroup.macros[0].modSyncBeats = 2.0f;
+        modGroup.macros[0].modDepth = -0.65f;
+
+        ext.tracks.front().deviceGroups.push_back(modGroup);
+        const auto modProjDir = tmpDir / "mod_proj";
+        REQUIRE(ProjectSerializer::saveProject(ext, modProjDir));
+        ProjectModel modProjLoaded;
+        REQUIRE(ProjectSerializer::loadProject(modProjDir, modProjLoaded));
+        REQUIRE(!modProjLoaded.tracks.front().deviceGroups.empty());
+        const auto& lmk = modProjLoaded.tracks.front().deviceGroups.front().macros.front();
+        REQUIRE(lmk.modSource == ModulatorSource::LfoTriangle);
+        REQUIRE(!lmk.modTempoSync);
+        REQUIRE(std::abs(lmk.modRateHz - 3.75f) < 1e-4f);
+        REQUIRE(std::abs(lmk.modSyncBeats - 2.0f) < 1e-4f);
+        REQUIRE(std::abs(lmk.modDepth - (-0.65f)) < 1e-4f);
+
+        FxRackPreset modRack;
+        modRack.name = "Modulated Rack Preset";
+        modRack.category = "Creative";
+        modRack.deviceGroups.push_back(modGroup);
+        const auto modRackFile = tmpDir / "mod_rack.angeldawrack.json";
+        REQUIRE(FxRackLibrary::saveRack(modRack, modRackFile));
+        FxRackPreset modRackLoaded;
+        REQUIRE(FxRackLibrary::loadRack(modRackFile, modRackLoaded));
+        REQUIRE(!modRackLoaded.deviceGroups.empty());
+        const auto& rmk = modRackLoaded.deviceGroups.front().macros.front();
+        REQUIRE(rmk.modSource == ModulatorSource::LfoTriangle);
+        REQUIRE(!rmk.modTempoSync);
+        REQUIRE(std::abs(rmk.modRateHz - 3.75f) < 1e-4f);
+        REQUIRE(std::abs(rmk.modSyncBeats - 2.0f) < 1e-4f);
+        REQUIRE(std::abs(rmk.modDepth - (-0.65f)) < 1e-4f);
     }
 
     std::filesystem::remove_all(tmpDir, ec);

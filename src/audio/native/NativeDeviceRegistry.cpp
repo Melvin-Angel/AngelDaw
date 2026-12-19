@@ -5,23 +5,33 @@
 #include "devices/AngelSynthDevice.h"
 #include "devices/AngelTuneDevice.h"
 #include "devices/AutoFilterDevice.h"
+#include "devices/DeEsserDevice.h"
 #include "devices/DownsamplerDevice.h"
+#include "devices/DuckShaperDevice.h"
 #include "devices/DrumBussDevice.h"
 #include "devices/DynamicEqDevice.h"
 #include "devices/FormantMorphDevice.h"
+#include "devices/FreqShifterDevice.h"
+#include "devices/GranularCloudDevice.h"
 #include "devices/HalfTimeDevice.h"
 #include "devices/ModulationSuiteDevice.h"
+#include "devices/MidiFxNativeDevices.h"
 #include "devices/MultiCompDevice.h"
 #include "devices/NoiseGateDevice.h"
+#include "devices/TransientShaperDevice.h"
 #include "devices/MultiDelayDevice.h"
 #include "devices/MultiReverbDevice.h"
 #include "devices/MultiSamplerDevice.h"
+#include "devices/NewNativeFxDevices.h"
 #include "devices/OttMultibandDevice.h"
 #include "devices/PhaseDisperserDevice.h"
 #include "devices/QuickSamplerDevice.h"
 #include "devices/RoarDistortionDevice.h"
+#include "devices/StereoImagerDevice.h"
+#include "devices/TapeColorDevice.h"
 #include "devices/TremoloAutoPanDevice.h"
 #include "devices/TruePeakLimiterDevice.h"
+#include "devices/VocalDoublerDevice.h"
 
 namespace angeldaw {
 
@@ -51,6 +61,8 @@ const std::vector<NativeDeviceDescriptor>& NativeDeviceRegistry::getAllDescripto
         // Dynamics
         list.push_back(makeDescriptor<MultiCompDevice>("compressor"));
         list.push_back(makeDescriptor<NoiseGateDevice>("gate"));
+        list.push_back(makeDescriptor<DeEsserDevice>("deesser"));
+        list.push_back(makeDescriptor<TransientShaperDevice>("transient"));
         list.push_back(makeDescriptor<OttMultibandDevice>("multiband_comp"));
         list.push_back(makeDescriptor<TruePeakLimiterDevice>("limiter"));
 
@@ -68,6 +80,7 @@ const std::vector<NativeDeviceDescriptor>& NativeDeviceRegistry::getAllDescripto
 
         // Modulation
         list.push_back(makeDescriptor<TremoloAutoPanDevice>("tremolo"));
+        list.push_back(makeDescriptor<DuckShaperDevice>("duck_shaper"));
         list.push_back(makeDescriptor<ModulationSuiteDevice>("modulation"));
 
         // Creative & Lo-Fi / Vocal & Pitch
@@ -75,7 +88,26 @@ const std::vector<NativeDeviceDescriptor>& NativeDeviceRegistry::getAllDescripto
         list.push_back(makeDescriptor<DownsamplerDevice>("downsampler"));
         list.push_back(makeDescriptor<FormantMorphDevice>("formant"));
         list.push_back(makeDescriptor<PhaseDisperserDevice>("disperser"));
+        list.push_back(makeDescriptor<TapeColorDevice>("tape"));
+        list.push_back(makeDescriptor<GranularCloudDevice>("granular"));
+        list.push_back(makeDescriptor<FreqShifterDevice>("freq_shifter"));
+        list.push_back(makeDescriptor<StereoImagerDevice>("imager"));
         list.push_back(makeDescriptor<AngelTuneDevice>("pitch"));
+        list.push_back(makeDescriptor<VocalDoublerDevice>("doubler"));
+
+        // Additional Mastering, Spectral, Pitch & Utility FX (Phase 6)
+        list.push_back(makeDescriptor<LinearPhaseEqDevice>("eq"));
+        list.push_back(makeDescriptor<SoftClipperDevice>("clipper"));
+        list.push_back(makeDescriptor<ResonanceSuppressorDevice>("resonance"));
+        list.push_back(makeDescriptor<PitchHarmonizerDevice>("pitch"));
+        list.push_back(makeDescriptor<VocoderDevice>("vocoder"));
+        list.push_back(makeDescriptor<SignalScopeDevice>("utility"));
+
+        // MIDI FX (Phase 6 — visible in Browser & + menu under "MIDI FX")
+        list.push_back(makeDescriptor<MidiArpeggiatorDevice>("midi_fx"));
+        list.push_back(makeDescriptor<MidiNoteRepeatDevice>("midi_fx"));
+        list.push_back(makeDescriptor<MidiEchoDevice>("midi_fx"));
+        list.push_back(makeDescriptor<MidiChordStrumDevice>("midi_fx"));
 
         // Instruments
         list.push_back(makeDescriptor<QuickSamplerDevice>("sampler"));

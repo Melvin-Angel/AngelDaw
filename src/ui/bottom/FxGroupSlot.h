@@ -53,9 +53,14 @@ public:
 
 private:
     class MacroKnobCell;
+    class ParallelChainRow;
 
     void rebuildMacroGrid();
     void rebuildChildSlots();
+    void rebuildChainList();
+    int getChainListWidth() const;
+    void cycleRoutingMode();
+    void addParallelChain();
     void updateMacroSlotNamesOnChildren();
     void updateChildMapModeHighlight();
     void dispatchMacroValue(int macroIndex, float normalizedValue, bool notifyMutation);
@@ -78,6 +83,8 @@ private:
     AngelIcons::IconButton bypassBtn_{"Bypass", AngelIcons::IconId::Bypass};
     AngelIcons::IconButton foldStripBtn_{"Fold", AngelIcons::IconId::Fold};
     juce::Label nameLabel_;
+    juce::TextButton routingModeBtn_{"Serial"};
+    juce::TextButton addChainBtn_{"+Ch"};
     juce::TextButton devicesToggleBtn_{"FX"};
     juce::TextButton macrosToggleBtn_{"M"};
     juce::TextButton mapModeBtn_{"Map"};
@@ -88,6 +95,10 @@ private:
     juce::TextButton macroPlusBtn_{"+"};
     juce::TextButton macroRandBtn_{"Rand"};
     std::vector<std::unique_ptr<MacroKnobCell>> macroCells_;
+
+    // Live interactive Parallel Chain list
+    int selectedChainIndex_ = 0;
+    std::vector<std::unique_ptr<ParallelChainRow>> chainRows_;
 
     // Child device strips
     std::vector<std::unique_ptr<InlinePluginSlot>> childSlots_;

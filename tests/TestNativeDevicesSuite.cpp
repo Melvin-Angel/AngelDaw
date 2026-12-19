@@ -1326,6 +1326,43 @@ void testMonitoringSummingAndNoiseGate() {
     }
 }
 
+void testSixNewPhase6FxDevices() {
+    std::cout << "[9/9] Testing 6 new Phase-6 FX devices (PDC, stability, finiteness)...\n";
+    static const char* kNewIds[6] = {
+        "angeldaw.linear_phase_eq",
+        "angeldaw.soft_clipper",
+        "angeldaw.resonance_suppressor",
+        "angeldaw.pitch_harmonizer",
+        "angeldaw.vocoder",
+        "angeldaw.signal_scope"
+    };
+    const double sr = 48000.0;
+    const int bs = 256;
+    for (const char* id : kNewIds) {
+        auto dev = NativeDeviceRegistry::createDevice(id);
+        REQUIRE(dev != nullptr);
+        dev->prepareToPlay(sr, bs);
+        if (std::string(id) == "angeldaw.linear_phase_eq") {
+            REQUIRE(dev->getLatencySamples() == 31);
+        }
+        juce::AudioBuffer<float> buf(2, bs);
+        juce::MidiBuffer midi;
+        MusicalContext ctx;
+        ctx.sampleRate = sr;
+        ctx.bpm = 128.0;
+        for (int b = 0; b < 12; ++b) {
+            for (int i = 0; i < bs; ++i) {
+                const float s = 0.5f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(b * bs + i) / static_cast<float>(sr));
+                buf.setSample(0, i, s);
+                buf.setSample(1, i, s);
+            }
+            dev->setMusicalContext(ctx);
+            dev->processBlock(buf, midi);
+            assertFiniteAndBounded(buf, 4.0f);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1338,6 +1375,7 @@ int main() {
     testCreativeModulationPolish();
     testMultiCompRCompRVoxUpgrade();
     testMonitoringSummingAndNoiseGate();
+    testSixNewPhase6FxDevices();
     std::cout << "ALL TestNativeDevicesSuite CHECKS PASSED!\n";
     return 0;
 }

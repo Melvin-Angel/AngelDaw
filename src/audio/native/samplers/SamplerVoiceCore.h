@@ -17,6 +17,7 @@ namespace angeldaw {
 struct SamplerVoiceParams {
     enum class PlaybackMode : int { Classic = 0, OneShot = 1, Gate = 2 };
     enum class LoopMode     : int { Off = 0, Forward = 1, PingPong = 2 };
+    enum class WarpMode     : int { Repitch = 0, Beats = 1, Complex = 2 };
     enum class FilterType   : int { Lp12 = 0, Lp24 = 1, Hp12 = 2, Hp24 = 3, Bp12 = 4, Notch = 5 };
     enum class LfoShape     : int { Sine = 0, Tri = 1, Saw = 2, Square = 3, SampleHold = 4 };
     enum class LfoTarget    : int { None = 0, Pitch = 1, Filter = 2, Volume = 3, Pan = 4 };
@@ -42,6 +43,8 @@ struct SamplerVoiceParams {
     bool monoLegato = false;
     float glideMs = 0.0f;
     float pitchBendSemitones = 0.0f;
+    WarpMode warpMode = WarpMode::Repitch;
+    float sourceBpm = 120.0f;
 
     // Filter
     bool filterEnabled = true;
@@ -68,13 +71,21 @@ struct SamplerVoiceParams {
     float pitchEnvDecayMs = 45.0f;
     float pitchEnvAmtSt = 0.0f; // -24..+24
 
-    // LFO
+    // LFO 1
     LfoShape lfoShape = LfoShape::Sine;
     LfoTarget lfoTarget = LfoTarget::None;
     bool lfoSync = false;
     float lfoRateHz = 2.0f;
     float lfoBeats = 0.5f;
     float lfoDepth = 0.0f; // 0..1
+
+    // LFO 2
+    LfoShape lfo2Shape = LfoShape::Sine;
+    LfoTarget lfo2Target = LfoTarget::None;
+    bool lfo2Sync = false;
+    float lfo2RateHz = 0.7f;
+    float lfo2Beats = 1.0f;
+    float lfo2Depth = 0.0f; // 0..1
 
     // Velocity routing
     float velToVol = 0.8f;
@@ -169,6 +180,14 @@ private:
         float chokeFadeGain = 1.0f;
         bool choking = false;
         uint64_t age = 0;
+
+        // Zero-alloc real-time granular warp state
+        double grainPhase = 0.0;
+        double grainBasePos0 = 0.0;
+        double grainBasePos1 = 0.0;
+        float voiceGainLinear = 1.0f;
+        float voicePanOffset = 0.0f;
+        float voiceCutoffOctOffset = 0.0f;
     };
 
     static float readHermite(const float* data, int numSamples, double pos) noexcept;
@@ -178,6 +197,8 @@ private:
     uint64_t voiceCounter_ = 0;
     double lfoPhase_ = 0.0;
     float lfoShValue_ = 0.0f;
+    double lfo2Phase_ = 0.0;
+    float lfo2ShValue_ = 0.0f;
     uint32_t rngState_ = 0x24681357u;
     std::array<std::atomic<float>, kMaxPlayheadTelemetry> playheads_{};
 };

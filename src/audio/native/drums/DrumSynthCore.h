@@ -16,7 +16,11 @@ enum class DrumSynthModel : int {
     RimPerc = 5,
     Shaker = 6,
     TomConga = 7,
-    Count = 8
+    CrashCymbal = 8,
+    RideCymbal = 9,
+    Cowbell = 10,
+    WoodblockClave = 11,
+    Count = 12
 };
 
 struct DrumSynthParams {
@@ -42,8 +46,12 @@ inline const char* drumSynthModelToString(DrumSynthModel m) noexcept {
         case DrumSynthModel::OpenHat:   return "Open Hat";
         case DrumSynthModel::RimPerc:   return "Rim / Perc";
         case DrumSynthModel::Shaker:    return "Shaker";
-        case DrumSynthModel::TomConga:  return "Tom / Conga";
-        default:                        return "Kick";
+        case DrumSynthModel::TomConga:       return "Tom / Conga";
+        case DrumSynthModel::CrashCymbal:    return "Crash Cymbal";
+        case DrumSynthModel::RideCymbal:     return "Ride Cymbal";
+        case DrumSynthModel::Cowbell:        return "Cowbell";
+        case DrumSynthModel::WoodblockClave: return "Woodblock / Clave";
+        default:                             return "Kick";
     }
 }
 
@@ -56,13 +64,17 @@ inline const char* drumSynthModelBadge(DrumSynthModel m) noexcept {
         case DrumSynthModel::OpenHat:   return "OH";
         case DrumSynthModel::RimPerc:   return "RIM";
         case DrumSynthModel::Shaker:    return "SHKR";
-        case DrumSynthModel::TomConga:  return "TOM";
-        default:                        return "KICK";
+        case DrumSynthModel::TomConga:       return "TOM";
+        case DrumSynthModel::CrashCymbal:    return "CRSH";
+        case DrumSynthModel::RideCymbal:     return "RIDE";
+        case DrumSynthModel::Cowbell:        return "COW";
+        case DrumSynthModel::WoodblockClave: return "CLAV";
+        default:                             return "KICK";
     }
 }
 
 /**
- * Zero-allocation, lock-free 7-model procedural drum synthesizer.
+ * Zero-allocation, lock-free 12-model procedural drum synthesizer.
  * Shared by standalone AngelDrumsDevice and every DrumRackProcessor pad.
  */
 class DrumSynthCore {

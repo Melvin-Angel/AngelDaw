@@ -314,8 +314,12 @@ float RoarDistortionDevice::evaluateShaperSample(ShaperType type,
             break;
         }
         case ShaperType::Bitcrush: {
-            const float steps = std::max(2.0f, 32.0f - (driveDb / 36.0f) * 28.0f);
-            y = std::round(std::clamp(x, -1.5f, 1.5f) * steps) / steps;
+            // Musical soft-limited bitcrusher: compress extreme pre-drive before quantizing
+            // so quiet signals and high drive don't erupt into harsh square-wave static.
+            const float normX = std::tanh(x * 0.55f);
+            const float steps = std::clamp(48.0f - (driveDb / 36.0f) * 42.0f, 5.0f, 48.0f);
+            const float q = std::round(normX * steps) / steps;
+            y = 0.82f * q + 0.18f * normX;
             break;
         }
         case ShaperType::Rectify: {
@@ -410,8 +414,10 @@ float RoarDistortionDevice::processStageSample(ShaperType type,
             break;
         }
         case ShaperType::Bitcrush: {
-            const float steps = std::max(2.0f, 32.0f - (driveDb / 36.0f) * 28.0f);
-            y = std::round(std::clamp(x, -1.5f, 1.5f) * steps) / steps;
+            const float normX = std::tanh(x * 0.55f);
+            const float steps = std::clamp(48.0f - (driveDb / 36.0f) * 42.0f, 5.0f, 48.0f);
+            const float q = std::round(normX * steps) / steps;
+            y = 0.82f * q + 0.18f * normX;
             state.prevX = x;
             state.prevAD = 0.0f;
             break;
@@ -566,10 +572,11 @@ void RoarDistortionDevice::processNativeBlock(juce::AudioBuffer<float>& buffer,
             fbHpPrevInR_ = fbTapR;
             fbLpStateR_ += lpAlpha * (fbHpStateR_ - fbLpStateR_);
 
-            // Scale feedback so high drive stages cannot push loop gain > 0.85
-            const float effectiveFb = std::min(0.82f, fbAmt * 0.65f) * fbGate * fbSign;
-            fbTapL = std::tanh(fbLpStateL_ * 0.8f) * effectiveFb;
-            fbTapR = std::tanh(fbLpStateR_ * 0.8f) * effectiveFb;
+            // Scale feedback conservatively so high-drive stages create musical comb/saturation
+            // resonance rather than chaotic self-oscillating static.
+            const float effectiveFb = std::min(0.48f, fbAmt * 0.45f) * fbGate * fbSign;
+            fbTapL = std::tanh(fbLpStateL_ * 0.65f) * effectiveFb;
+            fbTapR = std::tanh(fbLpStateR_ * 0.65f) * effectiveFb;
         } else if (fbMask_ > 0) {
             // Gently decay feedback filter states when gated off
             fbLpStateL_ *= 0.99f;

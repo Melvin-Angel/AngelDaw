@@ -25,14 +25,16 @@ public:
                      juce::Colour accent = Palette::accentTeal)
         : accent_(accent) {
         slider_.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
-        slider_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 58, 14);
+        slider_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 60, 15);
+        slider_.setMouseDragSensitivity(175);
+        slider_.setPopupDisplayEnabled(true, false, nullptr);
         slider_.setColour(juce::Slider::rotarySliderFillColourId, accent_);
         slider_.setColour(juce::Slider::rotarySliderOutlineColourId, Palette::border);
         slider_.setColour(juce::Slider::thumbColourId, accent_.brighter(0.25f));
         slider_.setColour(juce::Slider::textBoxTextColourId, Palette::textPrimary);
         slider_.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         slider_.setColour(juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
-        slider_.setTooltip(title);
+        slider_.setTooltip(title + " (Double-click to reset)");
         addAndMakeVisible(slider_);
 
         label_.setText(title, juce::dontSendNotification);
@@ -41,9 +43,10 @@ public:
         label_.setColour(juce::Label::textColourId, Palette::textMuted);
         addAndMakeVisible(label_);
 
-        if (apvts.getParameter(paramId) != nullptr) {
+        if (auto* param = apvts.getParameter(paramId)) {
             attachment_ = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
                 apvts, paramId, slider_);
+            slider_.setDoubleClickReturnValue(true, static_cast<double>(param->convertFrom0to1(param->getDefaultValue())));
         }
     }
 

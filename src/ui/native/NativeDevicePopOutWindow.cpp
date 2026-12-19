@@ -7,9 +7,14 @@
 #include "../../audio/native/devices/AngelSynthDevice.h"
 #include "../../audio/native/devices/AngelTuneDevice.h"
 #include "../../audio/native/devices/AutoFilterDevice.h"
+#include "../../audio/native/devices/DeEsserDevice.h"
 #include "../../audio/native/devices/DownsamplerDevice.h"
 #include "../../audio/native/devices/DrumBussDevice.h"
+#include "../../audio/native/devices/DuckShaperDevice.h"
 #include "../../audio/native/devices/DynamicEqDevice.h"
+#include "../../audio/native/devices/FormantMorphDevice.h"
+#include "../../audio/native/devices/FreqShifterDevice.h"
+#include "../../audio/native/devices/GranularCloudDevice.h"
 #include "../../audio/native/devices/HalfTimeDevice.h"
 #include "../../audio/native/devices/ModulationSuiteDevice.h"
 #include "../../audio/native/devices/MultiCompDevice.h"
@@ -17,11 +22,17 @@
 #include "../../audio/native/devices/MultiDelayDevice.h"
 #include "../../audio/native/devices/MultiReverbDevice.h"
 #include "../../audio/native/devices/MultiSamplerDevice.h"
+#include "../../audio/native/devices/NewNativeFxDevices.h"
 #include "../../audio/native/devices/OttMultibandDevice.h"
+#include "../../audio/native/devices/PhaseDisperserDevice.h"
 #include "../../audio/native/devices/QuickSamplerDevice.h"
 #include "../../audio/native/devices/RoarDistortionDevice.h"
+#include "../../audio/native/devices/StereoImagerDevice.h"
+#include "../../audio/native/devices/TapeColorDevice.h"
+#include "../../audio/native/devices/TransientShaperDevice.h"
 #include "../../audio/native/devices/TremoloAutoPanDevice.h"
 #include "../../audio/native/devices/TruePeakLimiterDevice.h"
+#include "../../audio/native/devices/VocalDoublerDevice.h"
 
 #include "AngelBassUi.h"
 #include "AngelDrumsUi.h"
@@ -31,6 +42,7 @@
 #include "DownsamplerUi.h"
 #include "DrumBussUi.h"
 #include "DynamicEqUi.h"
+#include "ExtendedFxUis.h"
 #include "HalfTimeUi.h"
 #include "ModulationSuiteUi.h"
 #include "MultiCompUi.h"
@@ -177,6 +189,131 @@ void NativeDevicePopOutWindow::closeButtonPressed() {
     }
 }
 
+namespace {
+
+class GenericNativeStripScope : public juce::Component {
+public:
+    explicit GenericNativeStripScope(NativeDeviceBase& dev) : dev_(dev) {}
+    void paint(juce::Graphics& g) override {
+        auto b = getLocalBounds().toFloat().reduced(1.0f);
+        g.setColour(Palette::recessedBg);
+        g.fillRoundedRectangle(b, 4.0f);
+        g.setColour(Palette::border);
+        g.drawRoundedRectangle(b, 4.0f, 1.0f);
+
+        std::array<float, 128> samples{};
+        dev_.copyScopeSamples(samples.data(), static_cast<int>(samples.size()));
+        juce::Path p;
+        const float midY = b.getCentreY();
+        const float amp = b.getHeight() * 0.42f;
+        for (size_t i = 0; i < samples.size(); ++i) {
+            const float x = b.getX() + 3.0f + (b.getWidth() - 6.0f) * (static_cast<float>(i) / static_cast<float>(samples.size() - 1));
+            const float y = midY - std::clamp(samples[i], -1.0f, 1.0f) * amp;
+            if (i == 0) p.startNewSubPath(x, y);
+            else p.lineTo(x, y);
+        }
+        g.setColour(dev_.getAccentColour().withAlpha(0.9f));
+        g.strokePath(p, juce::PathStrokeType(1.5f));
+    }
+private:
+    NativeDeviceBase& dev_;
+};
+
+class GenericNativePopOutView : public juce::Component, private juce::Timer {
+public:
+    explicit GenericNativePopOutView(std::shared_ptr<NativeDeviceBase> dev) : dev_(std::move(dev)) {
+        if (dev_) {
+            auto& apvts = dev_->getApvts();
+            const auto accent = dev_->getAccentColour();
+            for (auto* p : dev_->getParameters()) {
+                if (auto* bp = dynamic_cast<juce::AudioParameterBool*>(p)) {
+                    auto t = std::make_unique<NativeParamToggle>(apvts, bp->getParameterID(), bp->getName(24), accent);
+                    addAndMakeVisible(*t);
+                    toggles_.push_back(std::move(t));
+                } else if (auto* cp = dynamic_cast<juce::AudioParameterChoice*>(p)) {
+                    auto c = std::make_unique<NativeParamCombo>(apvts, cp->getParameterID(), cp->getName(24));
+                    addAndMakeVisible(*c);
+                    combos_.push_back(std::move(c));
+                } else if (auto* rp = dynamic_cast<juce::RangedAudioParameter*>(p)) {
+                    auto k = std::make_unique<NativeRotaryKnob>(apvts, rp->getParameterID(), rp->getName(24), accent);
+                    addAndMakeVisible(*k);
+                    knobs_.push_back(std::move(k));
+                }
+            }
+        }
+        const int cols = std::clamp(static_cast<int>(knobs_.size()), 3, 6);
+        const int rows = std::max(1, (static_cast<int>(knobs_.size()) + cols - 1) / cols);
+        const int extraRow = (!toggles_.empty() || !combos_.empty()) ? 44 : 0;
+        setSize(std::max(540, cols * 102 + 24), 104 + rows * 98 + extraRow);
+        startTimerHz(30);
+    }
+
+    ~GenericNativePopOutView() override { stopTimer(); }
+
+    void paint(juce::Graphics& g) override {
+        g.fillAll(Palette::canvasBg);
+        if (!scopeRect_.isEmpty() && dev_) {
+            auto b = scopeRect_.toFloat();
+            g.setColour(Palette::recessedBg);
+            g.fillRoundedRectangle(b, 6.0f);
+            g.setColour(Palette::border);
+            g.drawRoundedRectangle(b, 6.0f, 1.0f);
+
+            std::array<float, 256> samples{};
+            dev_->copyScopeSamples(samples.data(), static_cast<int>(samples.size()));
+            juce::Path p;
+            const float midY = b.getCentreY();
+            const float amp = b.getHeight() * 0.42f;
+            for (size_t i = 0; i < samples.size(); ++i) {
+                const float x = b.getX() + 6.0f + (b.getWidth() - 12.0f) * (static_cast<float>(i) / static_cast<float>(samples.size() - 1));
+                const float y = midY - std::clamp(samples[i], -1.0f, 1.0f) * amp;
+                if (i == 0) p.startNewSubPath(x, y);
+                else p.lineTo(x, y);
+            }
+            g.setColour(dev_->getAccentColour());
+            g.strokePath(p, juce::PathStrokeType(1.8f));
+        }
+    }
+
+    void resized() override {
+        auto b = getLocalBounds().reduced(12);
+        scopeRect_ = b.removeFromTop(76);
+        b.removeFromTop(10);
+
+        if (!toggles_.empty() || !combos_.empty()) {
+            auto optRow = b.removeFromBottom(36);
+            b.removeFromBottom(8);
+            const int totalOpt = static_cast<int>(toggles_.size() + combos_.size());
+            const int optW = std::max(90, optRow.getWidth() / std::max(1, totalOpt));
+            for (auto& c : combos_) c->setBounds(optRow.removeFromLeft(optW).reduced(4, 2));
+            for (auto& t : toggles_) t->setBounds(optRow.removeFromLeft(optW).reduced(4, 4));
+        }
+
+        if (!knobs_.empty()) {
+            const int cols = std::clamp(static_cast<int>(knobs_.size()), 3, 6);
+            const int rows = std::max(1, (static_cast<int>(knobs_.size()) + cols - 1) / cols);
+            const int cellW = b.getWidth() / cols;
+            const int cellH = b.getHeight() / rows;
+            for (size_t i = 0; i < knobs_.size(); ++i) {
+                const int r = static_cast<int>(i) / cols;
+                const int c = static_cast<int>(i) % cols;
+                knobs_[i]->setBounds(b.getX() + c * cellW + 6, b.getY() + r * cellH + 4, cellW - 12, cellH - 8);
+            }
+        }
+    }
+
+private:
+    void timerCallback() override { repaint(scopeRect_); }
+
+    std::shared_ptr<NativeDeviceBase> dev_;
+    juce::Rectangle<int> scopeRect_;
+    std::vector<std::unique_ptr<NativeRotaryKnob>> knobs_;
+    std::vector<std::unique_ptr<NativeParamToggle>> toggles_;
+    std::vector<std::unique_ptr<NativeParamCombo>> combos_;
+};
+
+} // namespace
+
 std::unique_ptr<juce::Component> createNativeDevicePopOutComponent(std::shared_ptr<NativeDeviceBase> device) {
     if (auto d = std::dynamic_pointer_cast<AutoFilterDevice>(device)) return std::make_unique<AutoFilterPopOutView>(d);
     if (auto d = std::dynamic_pointer_cast<DrumBussDevice>(device)) return std::make_unique<DrumBussPopOutView>(d);
@@ -198,10 +335,24 @@ std::unique_ptr<juce::Component> createNativeDevicePopOutComponent(std::shared_p
     if (auto d = std::dynamic_pointer_cast<AngelBassDevice>(device)) return std::make_unique<AngelBassPopOutView>(d);
     if (auto d = std::dynamic_pointer_cast<AngelDrumsDevice>(device)) return std::make_unique<AngelDrumsPopOutView>(d);
     if (auto d = std::dynamic_pointer_cast<AngelTuneDevice>(device)) return std::make_unique<AngelTunePopOutView>(d);
+    if (auto d = std::dynamic_pointer_cast<DuckShaperDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::DuckShaper);
+    if (auto d = std::dynamic_pointer_cast<DeEsserDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::DeEsser);
+    if (auto d = std::dynamic_pointer_cast<TransientShaperDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::TransientShaper);
+    if (auto d = std::dynamic_pointer_cast<StereoImagerDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::StereoImager);
+    if (auto d = std::dynamic_pointer_cast<FormantMorphDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::FormantMorph);
+    if (auto d = std::dynamic_pointer_cast<GranularCloudDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::GranularCloud);
+    if (auto d = std::dynamic_pointer_cast<PhaseDisperserDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::PhaseDisperser);
+    if (auto d = std::dynamic_pointer_cast<TapeColorDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::TapeColor);
+    if (auto d = std::dynamic_pointer_cast<FreqShifterDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::FreqShifter);
+    if (auto d = std::dynamic_pointer_cast<VocalDoublerDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::VocalDoubler);
+    if (auto d = std::dynamic_pointer_cast<SoftClipperDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::SoftClipper);
+    if (auto d = std::dynamic_pointer_cast<LinearPhaseEqDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::LinearPhaseEq);
+    if (auto d = std::dynamic_pointer_cast<ResonanceSuppressorDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::ResonanceSuppressor);
+    if (auto d = std::dynamic_pointer_cast<PitchHarmonizerDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::PitchHarmonizer);
+    if (auto d = std::dynamic_pointer_cast<VocoderDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::Vocoder);
+    if (auto d = std::dynamic_pointer_cast<SignalScopeDevice>(device)) return std::make_unique<ExtendedFxPopOutView>(d, ExtendedFxVizKind::SignalScope);
 
-    auto fallback = std::make_unique<juce::Component>();
-    fallback->setSize(520, 260);
-    return fallback;
+    return std::make_unique<GenericNativePopOutView>(std::move(device));
 }
 
 std::unique_ptr<juce::Component> createNativeDeviceStripVisualizer(NativeDeviceBase& device) {
@@ -225,7 +376,23 @@ std::unique_ptr<juce::Component> createNativeDeviceStripVisualizer(NativeDeviceB
     if (auto* d = dynamic_cast<AngelBassDevice*>(&device)) return std::make_unique<AngelBassStripViz>(*d);
     if (auto* d = dynamic_cast<AngelDrumsDevice*>(&device)) return std::make_unique<AngelDrumsStripViz>(*d);
     if (auto* d = dynamic_cast<AngelTuneDevice*>(&device)) return std::make_unique<AngelTuneStripViz>(*d);
-    return nullptr;
+    if (auto* d = dynamic_cast<DuckShaperDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::DuckShaper);
+    if (auto* d = dynamic_cast<DeEsserDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::DeEsser);
+    if (auto* d = dynamic_cast<TransientShaperDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::TransientShaper);
+    if (auto* d = dynamic_cast<StereoImagerDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::StereoImager);
+    if (auto* d = dynamic_cast<FormantMorphDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::FormantMorph);
+    if (auto* d = dynamic_cast<GranularCloudDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::GranularCloud);
+    if (auto* d = dynamic_cast<PhaseDisperserDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::PhaseDisperser);
+    if (auto* d = dynamic_cast<TapeColorDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::TapeColor);
+    if (auto* d = dynamic_cast<FreqShifterDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::FreqShifter);
+    if (auto* d = dynamic_cast<VocalDoublerDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::VocalDoubler);
+    if (auto* d = dynamic_cast<SoftClipperDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::SoftClipper);
+    if (auto* d = dynamic_cast<LinearPhaseEqDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::LinearPhaseEq);
+    if (auto* d = dynamic_cast<ResonanceSuppressorDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::ResonanceSuppressor);
+    if (auto* d = dynamic_cast<PitchHarmonizerDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::PitchHarmonizer);
+    if (auto* d = dynamic_cast<VocoderDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::Vocoder);
+    if (auto* d = dynamic_cast<SignalScopeDevice*>(&device)) return std::make_unique<ExtendedFxStripViz>(*d, ExtendedFxVizKind::SignalScope);
+    return std::make_unique<GenericNativeStripScope>(device);
 }
 
 } // namespace angeldaw

@@ -34,26 +34,51 @@ AngelDawLookAndFeel::AngelDawLookAndFeel() {
 
 void AngelDawLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height,
                                            float sliderPos, float rotaryStartAngle,
-                                           float rotaryEndAngle, juce::Slider&) {
-    const float radius = static_cast<float>(juce::jmin(width, height)) * 0.5f - 3.0f;
+                                           float rotaryEndAngle, juce::Slider& slider) {
+    const float radius = std::max(8.0f, static_cast<float>(juce::jmin(width, height)) * 0.5f - 3.0f);
     const float cx = static_cast<float>(x) + static_cast<float>(width) * 0.5f;
     const float cy = static_cast<float>(y) + static_cast<float>(height) * 0.5f;
     const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
+    const bool isHoverOrDrag = slider.isMouseOverOrDragging();
+    const bool isEnabled = slider.isEnabled();
 
-    g.setColour(Palette::recessedBg);
+    const auto fillCol = slider.isColourSpecified(juce::Slider::rotarySliderFillColourId)
+                             ? slider.findColour(juce::Slider::rotarySliderFillColourId)
+                             : Palette::accentTeal;
+    const auto activeCol = isEnabled ? (isHoverOrDrag ? fillCol.brighter(0.22f) : fillCol) : Palette::textMuted.withAlpha(0.35f);
+
+    // Subtle hover/drag halo for unmistakable tactile feedback
+    if (isHoverOrDrag && isEnabled) {
+        g.setColour(fillCol.withAlpha(0.18f));
+        g.fillEllipse(cx - radius - 2.0f, cy - radius - 2.0f, (radius + 2.0f) * 2.0f, (radius + 2.0f) * 2.0f);
+    }
+
+    // Knob body
+    g.setColour(isHoverOrDrag ? Palette::recessedBg.brighter(0.08f) : Palette::recessedBg);
     g.fillEllipse(cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
-    g.setColour(Palette::border);
-    g.drawEllipse(cx - radius, cy - radius, radius * 2.0f, radius * 2.0f, 1.2f);
+    g.setColour(isHoverOrDrag ? activeCol.withAlpha(0.75f) : Palette::border);
+    g.drawEllipse(cx - radius, cy - radius, radius * 2.0f, radius * 2.0f, isHoverOrDrag ? 1.5f : 1.1f);
 
+    // Background 270-deg range track
+    const float arcR = std::max(4.0f, radius - 2.2f);
+    const float strokeW = std::clamp(radius * 0.13f, 2.0f, 3.2f);
+    juce::Path bgArc;
+    bgArc.addCentredArc(cx, cy, arcR, arcR, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
+    g.setColour(Palette::border.withAlpha(0.55f));
+    g.strokePath(bgArc, juce::PathStrokeType(strokeW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    // Active value arc
     juce::Path arc;
-    arc.addCentredArc(cx, cy, radius - 2.0f, radius - 2.0f, 0.0f, rotaryStartAngle, angle, true);
-    g.setColour(Palette::accentTeal);
-    g.strokePath(arc, juce::PathStrokeType(2.2f));
+    arc.addCentredArc(cx, cy, arcR, arcR, 0.0f, rotaryStartAngle, angle, true);
+    g.setColour(activeCol);
+    g.strokePath(arc, juce::PathStrokeType(strokeW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
+    // Pointer indicator
+    const float ptrW = std::clamp(radius * 0.11f, 2.0f, 3.0f);
     juce::Path pointer;
-    pointer.addRectangle(-1.2f, -radius + 2.0f, 2.4f, radius * 0.45f);
+    pointer.addRoundedRectangle(-ptrW * 0.5f, -radius + 2.5f, ptrW, radius * 0.48f, 1.0f);
     pointer.applyTransform(juce::AffineTransform::rotation(angle).translated(cx, cy));
-    g.setColour(Palette::textPrimary);
+    g.setColour(isHoverOrDrag ? juce::Colours::white : Palette::textPrimary);
     g.fillPath(pointer);
 }
 
